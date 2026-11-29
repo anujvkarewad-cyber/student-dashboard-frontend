@@ -38,6 +38,7 @@ const PUBLIC_DIR = path.resolve(process.env.PUBLIC_DIR || __dirname);
 const MENTOR_API_URL = String(process.env.MENTOR_API_URL || "").replace(/\/+$/, "");
 const JSON_BODY_LIMIT = 4 * 1024 * 1024; // matches the old Vercel bodyParser limit
 const MENTOR_TIMEOUT_MS = Number(process.env.MENTOR_TIMEOUT_MS || 60000);
+const PREVIEW_FILES = new Map();
 
 if (!MENTOR_API_URL) {
   console.warn("[boot] MENTOR_API_URL is not set — /api/mentor and the Mongo routes will fail.");
@@ -558,12 +559,51 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname === "/api/preview-config") {
+      const enabled = process.env.UMP_PREVIEW_DEMO === "1";
+      sendJson(res, 200, enabled
+        ? { previewDemo: true, studentId: "UMP0101", studentPass: "Demo@2026" }
+        : { previewDemo: false });
+      return;
+    }
+
+    if (pathname.startsWith("/api/preview-file/") && process.env.UMP_PREVIEW_DEMO === "1") {
+      const fid = pathname.slice("/api/preview-file/".length);
+      const stored = PREVIEW_FILES.get(fid);
+      if (!stored) {
+        sendJson(res, 404, { error: "Preview file not found." });
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": stored.contentType || "application/pdf",
+        "Content-Length": stored.bytes.length,
+        "Cache-Control": "no-store",
+      });
+      res.end(stored.bytes);
+      return;
+    }
+
     if(pathname === '/api/proof-capabilities') {
+      if (process.env.UMP_PREVIEW_DEMO === "1" && !process.env.DRIVE_PROOF_FOLDER_ID) {
+        sendJson(res, 200, { ok: true, protocol: "ump-private-proof-v2", maxBytes: 10 * 1024 * 1024 });
+        return;
+      }
       try { const result=await handlePrivateProofCapabilities({method:req.method,headers:req.headers,mentorApiUrl:MENTOR_API_URL,env:process.env});sendJson(res,result.status,result.body); }
       catch {sendJson(res,503,{error:'Verified private proof storage is unavailable.'});}
       return;
     }
     if (pathname === "/api/proof-file") {
+      const fid = url.searchParams.get("fileId") || "";
+      if (process.env.UMP_PREVIEW_DEMO === "1" && PREVIEW_FILES.has(fid)) {
+        const stored = PREVIEW_FILES.get(fid);
+        res.writeHead(200, {
+          "Content-Type": stored.contentType || "application/pdf",
+          "Content-Length": stored.bytes.length,
+          "Cache-Control": "no-store",
+        });
+        res.end(stored.bytes);
+        return;
+      }
       try {
         const result = await handlePrivateProofRead({method:req.method,headers:req.headers,fileId:url.searchParams.getAll('fileId').length===1?url.searchParams.get('fileId'):'',mentorApiUrl:MENTOR_API_URL,env:process.env});
         if (result.bytes) { res.writeHead(result.status,{...result.headers,"Access-Control-Allow-Origin":"*"}); res.end(Buffer.from(result.bytes)); }
@@ -572,6 +612,17 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (pathname === "/api/proof-upload") {
+      if (process.env.UMP_PREVIEW_DEMO === "1" && !process.env.DRIVE_PROOF_FOLDER_ID) {
+        const rawBytes = await readBody(req, 10 * 1024 * 1024);
+        const fid = `preview_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        PREVIEW_FILES.set(fid, {
+          bytes: rawBytes,
+          contentType: String(req.headers["content-type"] || "application/pdf"),
+        });
+        const fileUrl = `/api/preview-file/${fid}`;
+        sendJson(res, 200, { ok: true, fileId: fid, url: fileUrl, proofUrl: fileUrl, result: { success: true, proofUrl: fileUrl, url: fileUrl, fileId: fid } });
+        return;
+      }
       await handleProofUploadRoute(req, res);
       return;
     }

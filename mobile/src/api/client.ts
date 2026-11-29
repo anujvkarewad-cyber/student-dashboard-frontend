@@ -3,13 +3,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system/legacy';
 import { readWorkspaceInbox } from '../services/workspaceInbox';
 import { config } from '../config';
-import type { Announcement, ApiSuccess, AppRelease, AttendanceStatus, LeaderboardEntry, MentorFeedback, MentorNote, Stats, Student, StudyLog, StudyLogPayload, StudyNote, WeeklyReport } from '../types';
+import type { AddSolvedQuestionsPayload, Announcement, ApiSuccess, AppRelease, AttendanceStatus, LeaderboardEntry, MentorFeedback, MentorNote, SolvedQuestionsSummary, Stats, Student, StudyLog, StudyLogPayload, StudyNote, WeeklyReport } from '../types';
 type ApiEnvelope<T> = { result?: T; error?: string };
 type NativeJsonResponse<T> = { status: number; data: ApiEnvelope<T> };
 export type ApiMode = 'mock' | 'live-readonly' | 'live';
 
 const AUTH_FLOW_ACTIONS = new Set(['validateLogin','validateStudent','forgotPassword','verifyOTP','resetPassword','changePassword']);
-const PRIVATE_ACTIONS = new Set(['getStats','getStudyLog','getWeeklyReports','getStudentMentorNotes','getStudentFeedback','getAnnouncements','getLeaderboard','notes.listForStudent','attendance.status','addStudyLog','deleteStudyLog','attendance.markAbsent','attendance.requestLeave','attendance.cancelLeave','feedback.read','saveDeviceToken','messages.thread','messages.send','ai.ask','ai.dailyTarget','ai.evaluate','revision.plan']);
+const PRIVATE_ACTIONS = new Set(['getStats','getStudyLog','getSolvedQuestions','getWeeklyReports','getStudentMentorNotes','getStudentFeedback','getAnnouncements','getLeaderboard','notes.listForStudent','attendance.status','addStudyLog','deleteStudyLog','addSolvedQuestions','deleteSolvedQuestions','attendance.markAbsent','attendance.requestLeave','attendance.cancelLeave','feedback.read','saveDeviceToken','messages.thread','messages.send','ai.ask','ai.dailyTarget','ai.evaluate','revision.plan']);
 
 const MODE_STORAGE_KEY = 'ump_api_mode_v2';
 
@@ -135,6 +135,19 @@ class ApiClient {
       const active = await getSavedSession();
       if (epoch !== getSessionGeneration() || active?.studentId !== saved?.studentId || active?.password !== saved?.password) throw new Error('Student session changed.');
       const authFlow = AUTH_FLOW_ACTIONS.has(action);
+      if (status === 403 && action === 'getSolvedQuestions') {
+        return {
+          entries: [],
+          assignedChapters: [],
+          bySubject: {},
+          todaySubjects: [],
+          todaySubmitted: false,
+          totalQuestions: 0,
+          totalSheets: 0,
+          daysSubmitted: 0,
+          streak: 0,
+        } as T;
+      }
       if ((status === 401 && !authFlow) || (status === 403 && protectedCall)) {
         await clearSavedSession();
         const expired = new Error('Your session expired. Your draft is kept — sign in again to continue.');
@@ -287,6 +300,32 @@ class ApiClient {
   async addStudyLog(studentId: string, entry: StudyLogPayload): Promise<ApiSuccess> {
     this.blockBackendWrite('Study-log submission');
     return this.call<ApiSuccess>('addStudyLog', { studentId, ...entry });
+  }
+
+  async getSolvedQuestions(studentId: string): Promise<SolvedQuestionsSummary> {
+    return this.call<SolvedQuestionsSummary>('getSolvedQuestions', { studentId });
+  }
+
+  async addSolvedQuestions(
+    studentId: string,
+    entry: AddSolvedQuestionsPayload,
+  ): Promise<ApiSuccess & { summary?: SolvedQuestionsSummary }> {
+    this.blockBackendWrite('Solved questions submission');
+    return this.call<ApiSuccess & { summary?: SolvedQuestionsSummary }>('addSolvedQuestions', {
+      studentId,
+      ...entry,
+    });
+  }
+
+  async deleteSolvedQuestions(
+    studentId: string,
+    entry: { date: string; subject: string; chapterId?: string },
+  ): Promise<ApiSuccess & { summary?: SolvedQuestionsSummary }> {
+    this.blockBackendWrite('Solved questions delete');
+    return this.call<ApiSuccess & { summary?: SolvedQuestionsSummary }>('deleteSolvedQuestions', {
+      studentId,
+      ...entry,
+    });
   }
 
   async getLeaderboard(studentId?: string): Promise<LeaderboardEntry[]> {

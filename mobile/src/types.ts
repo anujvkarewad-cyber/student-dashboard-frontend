@@ -163,3 +163,61 @@ export type AttendanceStatus = {
   recentAbsent: { date: string; reason: string }[];
   limits: { maxLeaveDays: number; backfillDays: number };
 };
+
+export type SolvedAssignedChapter = {
+  chapterId: string;
+  subject: string;
+  chapterName: string;
+  targetQuestions?: number;
+  dueDate?: string;
+  submitted: boolean;
+  questionsSolved?: number;
+  submittedDate?: string;
+  proofUrl?: string;
+};
+
+export type SolvedDayItem = {
+  subject: string;
+  chapterId?: string;
+  chapterName?: string;
+  sheetName?: string;
+  count: number;
+  proofUrl?: string;
+  notes?: string;
+};
+
+export type SolvedDayEntry = {
+  date: string;
+  totalQuestions?: number;
+  items?: SolvedDayItem[];
+};
+
+export type SolvedQuestionsSummary = {
+  entries: SolvedDayEntry[];
+  assignedChapters: SolvedAssignedChapter[];
+  bySubject?: Record<string, number>;
+  todaySubjects?: string[];
+  todaySubmitted?: boolean;
+  totalQuestions: number;
+  totalSheets: number;
+  daysSubmitted?: number;
+  streak?: number;
+};
+
+export type AddSolvedQuestionsPayload = {
+  date: string;
+  chapterId?: string;
+  subject?: string;
+  sheetName?: string;
+  count?: number;
+  notes?: string;
+  proofUrl?: string;
+  solvedQuestions?: Array<{
+    chapterId?: string;
+    subject?: string;
+    sheetName?: string;
+    count: number;
+    notes?: string;
+    proofUrl?: string;
+  }>;
+};
