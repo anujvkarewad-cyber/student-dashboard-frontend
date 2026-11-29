@@ -175,6 +175,26 @@ export const TrackerScreen = () => {
               <View style={styles.divider} />
               <Summary icon="trending-up-outline" label="Average" value={format(stats.averageHours)} />
             </Card>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => navigation.navigate('SolvedQuestions')}
+              style={({ pressed }) => [styles.solvedTrackerCard, pressed && { opacity: 0.9 }]}
+            >
+              <View style={styles.solvedTrackerIcon}>
+                <Ionicons name="checkbox" size={21} color={colors.primary} />
+              </View>
+              <View style={styles.solvedTrackerBody}>
+                <Text style={styles.solvedTrackerEyebrow}>SEPARATE FROM STUDY HOURS</Text>
+                <Text style={styles.solvedTrackerTitle}>Chapter Solved Questions</Text>
+                <Text style={styles.solvedTrackerSub}>
+                  Pick mentor-created chapters &amp; submit solved questions (DT &amp; GST separate).
+                </Text>
+              </View>
+              <View style={styles.solvedTrackerAction}>
+                <Text style={styles.solvedTrackerActionText}>Open</Text>
+                <Ionicons name="chevron-forward" size={15} color={colors.primary} />
+              </View>
+            </Pressable>
             {canSubmit ? <LeaveAbsentCard onChanged={() => void loadAttendance()} /> : null}
             <View style={styles.listHeader}><Text style={styles.listTitle}>Recent sessions</Text><Text style={styles.listCount}>{rows.length} entries</Text></View>
           </>
@@ -200,7 +220,40 @@ const styles = StyleSheet.create({
   readOnlyPillText: { color: colors.success, fontSize: 7, fontWeight: '900', letterSpacing: 0.7 },
   readOnlyBanner: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, backgroundColor: colors.tealSoft, borderRadius: radius.md, padding: spacing.md, marginBottom: spacing.lg },
   readOnlyBannerText: { flex: 1, color: colors.inkSoft, fontSize: 9, lineHeight: 14 },
-  summaryCard: { paddingVertical: spacing.lg, paddingHorizontal: spacing.sm, flexDirection: 'row', marginBottom: spacing.xxl, shadowOpacity: 0.05 },
+  summaryCard: { paddingVertical: spacing.lg, paddingHorizontal: spacing.sm, flexDirection: 'row', marginBottom: spacing.md, shadowOpacity: 0.05 },
+  solvedTrackerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    padding: spacing.md,
+    marginBottom: spacing.lg,
+  },
+  solvedTrackerIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    backgroundColor: colors.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  solvedTrackerBody: { flex: 1, gap: 2 },
+  solvedTrackerEyebrow: { color: colors.primary, fontSize: 9, fontWeight: '900', letterSpacing: 0.8 },
+  solvedTrackerTitle: { color: colors.ink, fontSize: 14.5, fontWeight: '900' },
+  solvedTrackerSub: { color: colors.muted, fontSize: 11.5, lineHeight: 16 },
+  solvedTrackerAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: colors.primarySoft,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: radius.pill,
+  },
+  solvedTrackerActionText: { color: colors.primary, fontSize: 12, fontWeight: '800' },
   summaryItem: { flex: 1, alignItems: 'center' },
   summaryIcon: { width: 35, height: 35, borderRadius: 12, backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center', marginBottom: spacing.sm },
   summaryValue: { color: colors.ink, fontSize: 19, fontWeight: '900' },

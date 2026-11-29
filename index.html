@@ -21,9 +21,10 @@
 <link rel="icon" type="image/png" href="/icon/icon-192.png">
 
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
-<meta name="theme-color" content="#2563EB">
+<meta name="theme-color" content="#1D4ED8">
 
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2.9.2">
+<link rel="stylesheet" href="midnight.css?v=2.9.2">
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 </head>
@@ -201,6 +202,11 @@
                 <span>Daily Study Tracker</span>
             </a>
 
+            <a href="#solved" class="nav-item" data-view="solved" data-testid="nav-solved">
+                <i class="fa-solid fa-clipboard-check"></i>
+                <span>Solved Questions</span>
+            </a>
+
             <a href="#focus" class="nav-item" data-view="focus" data-testid="nav-focus">
                 <i class="fa-solid fa-stopwatch"></i>
                 <span>Focus Room</span>
@@ -219,6 +225,12 @@
             <a href="#mcq" class="nav-item" data-view="mcq" data-testid="nav-mcq">
                 <i class="fa-solid fa-list-check"></i>
                 <span>Daily &amp; Practice MCQ</span>
+            </a>
+
+            <a href="#livequiz" class="nav-item" data-view="livequiz" data-soon="1" data-testid="nav-livequiz">
+                <i class="fa-solid fa-bolt"></i>
+                <span>Live Quiz</span>
+                <span class="nav-soon">SOON</span>
             </a>
 
             <a href="#written" class="nav-item" data-view="written" data-testid="nav-written">
@@ -426,6 +438,27 @@
       </div>
     </section>
 
+    <div class="lqsoon-banner" data-testid="home-livequiz-banner">
+      <div class="lqsoon-icon"><i class="fa-regular fa-clock"></i></div>
+      <h2>Daily Live Quiz</h2>
+      <span class="lqsoon-tag">COMING SOON</span>
+    </div>
+
+    <section class="sq-home-strip" data-testid="home-solved-strip">
+      <div class="sq-home-left">
+        <div class="sq-home-icon"><i class="fa-solid fa-clipboard-check"></i></div>
+        <div>
+          <div class="sq-home-title">Chapter Solved Questions</div>
+          <div class="sq-home-sub" id="home-solved-summary">Select chapters created by your mentor and submit solved questions (separate from Daily Study Tracker).</div>
+        </div>
+      </div>
+      <div class="sq-home-actions">
+        <button type="button" class="btn-primary sm" id="home-open-solved-btn" data-testid="home-submit-chapter-btn">
+          <i class="fa-solid fa-paper-plane"></i> Submit Chapter Questions
+        </button>
+      </div>
+    </section>
+
 
     <section class="two-col">
       <div class="card">
@@ -495,10 +528,13 @@
     <div class="card">
       <div class="card-head">
         <h3>Daily Study Tracker</h3>
-        <div style="display:flex; gap:8px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button type="button" class="btn-icon" id="refresh-tracker-btn" data-testid="refresh-tracker-btn" title="Refresh">
   <i class="fa-solid fa-rotate"></i>
 </button>
+          <button type="button" class="btn-secondary sm" id="tracker-goto-solved-btn" data-testid="tracker-goto-solved-btn">
+            <i class="fa-solid fa-clipboard-check"></i> Chapter Solved Qs
+          </button>
           <button type="button" class="btn-primary sm" id="open-tracker-form" data-testid="open-tracker-form-btn">
             <i class="fa-solid fa-plus"></i> Log study hours
           </button>
@@ -777,6 +813,164 @@
 
 <div id="reminders-root"></div>
 </template>
+
+<template id="tpl-solved">
+  <div class="view" data-testid="view-solved">
+    <div class="sq-kpis">
+      <div class="sq-kpi-card is-green">
+        <span>Chapters Completed</span>
+        <strong id="sq-kpi-completed">0</strong>
+      </div>
+      <div class="sq-kpi-card is-amber">
+        <span>Pending Chapters</span>
+        <strong id="sq-kpi-pending">0</strong>
+      </div>
+      <div class="sq-kpi-card">
+        <span>Total Questions Solved</span>
+        <strong id="sq-kpi-total-q">0</strong>
+      </div>
+      <div class="sq-kpi-card">
+        <span>Practice Sheets Uploaded</span>
+        <strong id="sq-kpi-sheets">0</strong>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+      <div class="card-head" style="flex-wrap:wrap; gap:10px;">
+        <div>
+          <h3>Mentor-Assigned Chapters · Submit Solved Questions</h3>
+          <p class="muted" style="margin-top:4px;">Pick any chapter created by your mentor (DT &amp; GST tracked separately) and submit your solved question count &amp; practice sheet.</p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn-icon" id="sq-refresh-btn" title="Refresh Chapters">
+            <i class="fa-solid fa-rotate"></i>
+          </button>
+          <button type="button" class="btn-primary sm" id="sq-open-modal-btn" data-testid="sq-open-modal-btn">
+            <i class="fa-solid fa-plus"></i> Submit Solved Questions
+          </button>
+        </div>
+      </div>
+
+      <div class="sq-subj-bar" id="sq-subj-bar"></div>
+
+      <div id="sq-chapters-container" class="sq-chapter-grid"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>Recent Solved Question Submissions</h3>
+        <span class="muted">Strictly separate from Daily Study Tracker hours</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" data-testid="solved-history-table">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Subject</th>
+              <th>Chapter / Sheet</th>
+              <th>Questions</th>
+              <th>Proof Sheet</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="sq-history-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-livequiz">
+  <div class="view lqsoon-wrap" data-testid="view-livequiz">
+    <div class="lqsoon-banner" data-testid="livequiz-soon-banner">
+      <div class="lqsoon-icon"><i class="fa-regular fa-clock"></i></div>
+      <h2>Daily Live Quiz</h2>
+      <span class="lqsoon-tag" data-testid="livequiz-status">COMING SOON</span>
+    </div>
+  </div>
+</template>
+
+<!-- ================= Solved Questions Submission Modal ================= -->
+<div id="solved-chapter-modal" class="modal-overlay" hidden>
+  <div class="modal-card" style="max-width:520px; width:92vw; max-height:88vh; overflow-y:auto; text-align:left;">
+    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px;">
+      <h2 id="sq-modal-title" style="margin:0; font-size:20px;">Submit Chapter Questions</h2>
+      <button type="button" class="btn-icon" id="sq-modal-close" aria-label="Close">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+    <p class="muted" id="sq-modal-subtitle" style="margin-bottom:16px;">
+      Select a mentor-assigned chapter or subject and record your solved questions.
+    </p>
+
+    <div class="field">
+      <span class="field-label">Mentor Chapter Assignment</span>
+      <select id="sq-input-chapter" data-testid="sq-input-chapter" style="width:100%; height:44px; border-radius:12px; padding:0 12px;"></select>
+    </div>
+
+    <div class="field" id="sq-manual-subject-wrap">
+      <span class="field-label">Subject (DT &amp; GST Separate)</span>
+      <select id="sq-input-subject" data-testid="sq-input-subject" style="width:100%; height:44px; border-radius:12px; padding:0 12px;">
+        <option value="Accounts">Accounts</option>
+        <option value="Law">Law</option>
+        <option value="DT">DT (Direct Tax)</option>
+        <option value="GST">GST (Indirect Tax)</option>
+        <option value="Costing">Costing</option>
+        <option value="Audit">Audit</option>
+        <option value="FM">FM</option>
+        <option value="SM">SM</option>
+      </select>
+    </div>
+
+    <div class="field" id="sq-manual-name-wrap">
+      <span class="field-label">Chapter / Practice Sheet Name</span>
+      <div class="field-control">
+        <i class="fa-solid fa-book-bookmark"></i>
+        <input type="text" id="sq-input-sheet-name" placeholder="e.g. Ch 4 — Income under Head PGBP" maxlength="160">
+      </div>
+    </div>
+
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+      <div class="field">
+        <span class="field-label">Questions Solved</span>
+        <div class="field-control">
+          <i class="fa-solid fa-hashtag"></i>
+          <input type="number" id="sq-input-count" data-testid="sq-input-count" min="1" max="500" placeholder="25">
+        </div>
+      </div>
+      <div class="field">
+        <span class="field-label">Submission Date</span>
+        <div class="field-control">
+          <i class="fa-regular fa-calendar"></i>
+          <input type="date" id="sq-input-date">
+        </div>
+      </div>
+    </div>
+
+    <div class="field">
+      <span class="field-label">Practice Sheet Proof (PDF / Image — Optional)</span>
+      <input type="file" id="sq-input-proof-file" accept="image/*,application/pdf" style="width:100%; padding:8px;">
+      <div id="sq-proof-existing" class="muted" style="font-size:12px; margin-top:4px;"></div>
+    </div>
+
+    <div class="field">
+      <span class="field-label">Remarks / Doubt Note (Optional)</span>
+      <div class="field-control">
+        <i class="fa-regular fa-comment-dots"></i>
+        <input type="text" id="sq-input-notes" placeholder="e.g. Completed ICAI SM + RTP questions" maxlength="240">
+      </div>
+    </div>
+
+    <div id="sq-modal-error" class="login-error" style="display:none; margin-top:10px; padding:10px 12px; border-radius:10px; font-size:13px;"></div>
+
+    <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px;">
+      <button type="button" class="btn-secondary" id="sq-modal-cancel">Cancel</button>
+      <button type="button" class="btn-primary" id="sq-modal-submit" data-testid="sq-modal-submit">
+        <i class="fa-solid fa-paper-plane"></i> Submit Questions
+      </button>
+    </div>
+  </div>
+</div>
 <!-- ================= Forgot Password Modal ================= -->
 
 <div id="forgot-modal" class="modal-overlay" hidden>
@@ -951,11 +1145,14 @@
 
 </div>
     <div id="update-banner" hidden>
-    <span>🚀 New version available</span>
-    <button id="update-btn">
-        Update Now
-    </button>
-</div>
+      <div class="update-banner-icon"><i class="fa-solid fa-arrows-rotate"></i></div>
+      <div class="update-banner-copy">
+        <b>Update ready</b>
+        <span>Refresh for the latest dashboard</span>
+      </div>
+      <button type="button" id="update-btn">Refresh</button>
+      <button type="button" id="update-dismiss-btn" aria-label="Dismiss update notice"><i class="fa-solid fa-xmark"></i></button>
+    </div>
   
 <!-- ================= Log Study Hours Modal ================= -->
 
@@ -1109,10 +1306,10 @@
 <!-- =================== SCRIPTS =================== -->
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
-<script src="api.js"></script>
-<script src="firebase-init.js"></script>
-<script src="learning-data.js"></script>
-<script src="mentor-host.js"></script>
+<script src="api.js?v=2.9.2"></script>
+<script src="firebase-init.js?v=2.9.2"></script>
+<script src="learning-data.js?v=2.9.2"></script>
+<script src="mentor-host.js?v=2.9.2"></script>
 <script>
   // Provider origins are not exposed to browsers. This guard uses only the
   // same-origin Cloudflare gateway if the resolver failed to load.
@@ -1120,80 +1317,72 @@
     window.MENTOR_API_URL = "/api/mentor";
   }
 </script>
-<script src="live-bank-loader.js"></script>
-<script src="mcq-cloud-sync.js"></script>
-<script src="mcq-progress-share.js"></script>
-<script src="practice-client.js"></script>
-<script src="receipt-audio-vault.js"></script>
-  <script src="receipt-voice.js"></script>
-<script src="learning-tools.js"></script>
-<script src="web-tests.js"></script>
-<script src="app-extras.js"></script>
-    <script src="smart-targets-web.js"></script>
-    <script src="app.js"></script>
+<script src="live-bank-loader.js?v=2.9.2"></script>
+<script src="mcq-cloud-sync.js?v=2.9.2"></script>
+<script src="mcq-progress-share.js?v=2.9.2"></script>
+<script src="practice-client.js?v=2.9.2"></script>
+<script src="receipt-audio-vault.js?v=2.9.2"></script>
+  <script src="receipt-voice.js?v=2.9.2"></script>
+<script src="learning-tools.js?v=2.9.2"></script>
+<script src="web-tests.js?v=2.9.2"></script>
+<script src="app-extras.js?v=2.9.2"></script>
+    <script src="smart-targets-web.js?v=2.9.2"></script>
+    <script src="app.js?v=2.9.2"></script>
 <script>
 
 if ("serviceWorker" in navigator) {
 
     let newWorker = null;
+    const showUpdateBanner = () => {
+        if (sessionStorage.getItem("ump_sw_banner_dismissed") === "1") return;
+        const banner = document.getElementById("update-banner");
+        if (banner) banner.hidden = false;
+    };
 
     window.addEventListener("load", async () => {
 
         const reg = await navigator.serviceWorker.register("/service-worker.js");
         if (reg.waiting) {
-
-    newWorker = reg.waiting;
-
-    document.getElementById("update-banner").hidden = false;
-
-}
+            newWorker = reg.waiting;
+            showUpdateBanner();
+        }
         console.log("Service Worker Registered");
 
-        // Check immediately
-      await reg.update();
+        await reg.update();
 
-        // Check every minute
+        // Check periodically (every 5 minutes instead of every 60s)
         setInterval(() => {
             reg.update();
-        }, 60000);
+        }, 300000);
 
         reg.addEventListener("updatefound", () => {
-
             newWorker = reg.installing;
-
             newWorker.addEventListener("statechange", () => {
-
                 if (
                     newWorker.state === "installed" &&
                     navigator.serviceWorker.controller
                 ) {
-
-                    document.getElementById("update-banner").hidden = false;
-
+                    showUpdateBanner();
                 }
-
             });
-
         });
-document
-    .getElementById("update-btn")
-    .addEventListener("click", () => {
 
-        const btn = document.getElementById("update-btn");
+        document.getElementById("update-btn")?.addEventListener("click", () => {
+            const btn = document.getElementById("update-btn");
+            btn.disabled = true;
+            btn.textContent = "Refreshing…";
+            if (newWorker) {
+                newWorker.postMessage({ type: "SKIP_WAITING" });
+            } else {
+                window.location.reload();
+            }
+        });
 
-        btn.disabled = true;
-
-        btn.textContent = "Updating...";
-
-        if (newWorker) {
-
-            newWorker.postMessage({
-                type: "SKIP_WAITING"
-            });
-
-        }
-
-    });
+        document.getElementById("update-dismiss-btn")?.addEventListener("click", () => {
+            sessionStorage.setItem("ump_sw_banner_dismissed", "1");
+            const banner = document.getElementById("update-banner");
+            if (banner) banner.hidden = true;
+        });
 
     });
 

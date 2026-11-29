@@ -1,5 +1,5 @@
 const APPS_SCRIPT_URL = "/api/proxy";
-const PRIVATE_ACTIONS = new Set(['getStats','getStudyLog','getWeeklyReports','getStudentMentorNotes','getStudentFeedback','getAnnouncements','getLeaderboard','notes.listForStudent','attendance.status','addStudyLog','deleteStudyLog','attendance.markAbsent','attendance.requestLeave','attendance.cancelLeave','feedback.read','saveDeviceToken','messages.thread','messages.send','ai.ask','ai.dailyTarget','ai.evaluate','revision.plan']);
+const PRIVATE_ACTIONS = new Set(['getStats','getStudyLog','getSolvedQuestions','getWeeklyReports','getStudentMentorNotes','getStudentFeedback','getAnnouncements','getLeaderboard','notes.listForStudent','attendance.status','addStudyLog','deleteStudyLog','addSolvedQuestions','deleteSolvedQuestions','attendance.markAbsent','attendance.requestLeave','attendance.cancelLeave','feedback.read','saveDeviceToken','messages.thread','messages.send','ai.ask','ai.dailyTarget','ai.evaluate','revision.plan']);
 let privateGeneration = 0;
 const pushRequests = new Map();
 async function retireWebPush(actor) {
@@ -92,6 +92,19 @@ async function callAPI(action, payload = {}) {
       throw expired;
     }
     if (response.status === 403 && PRIVATE_ACTIONS.has(action)) {
+      if (action === 'getSolvedQuestions') {
+        return {
+          entries: [],
+          assignedChapters: [],
+          bySubject: {},
+          todaySubjects: [],
+          todaySubmitted: false,
+          totalQuestions: 0,
+          totalSheets: 0,
+          daysSubmitted: 0,
+          streak: 0,
+        };
+      }
       if (typeof window.UMP_PRESERVE_TRACKER_DRAFT === 'function') window.UMP_PRESERVE_TRACKER_DRAFT();
       window.UMP_CLEAR_PRIVATE_SESSION();
       if (typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('ump:private-invalidated'));
@@ -241,6 +254,42 @@ window.UMP_API = {
     const proofUrl=await uploadStudyProof(studentId,entry.proofFile);
     const {proofFile,...fields}=entry;
     return callAPI("addStudyLog",{studentId,...fields,proofUrl});
+  },
+
+  getSolvedQuestions(studentId) {
+    return callAPI("getSolvedQuestions", { studentId });
+  },
+
+  async addSolvedQuestions(studentId, entry) {
+    if (!Array.isArray(entry?.solvedQuestions)) {
+      if (entry?.sheetFile) {
+        const sheetUrl = await uploadStudyProof(studentId, entry.sheetFile);
+        const { sheetFile, ...rest } = entry;
+        return callAPI("addSolvedQuestions", { studentId, ...rest, proofUrl: sheetUrl });
+      }
+      return callAPI("addSolvedQuestions", { studentId, ...(entry || {}) });
+    }
+    const uploadedItems = [];
+    for (const item of entry.solvedQuestions) {
+      if (!item) continue;
+      if (item.sheetFile) {
+        const sheetUrl = await uploadStudyProof(studentId, item.sheetFile);
+        const { sheetFile, ...restItem } = item;
+        uploadedItems.push({ ...restItem, proofUrl: sheetUrl });
+      } else {
+        uploadedItems.push(item);
+      }
+    }
+    const { solvedQuestions: _ignored, ...restEntry } = entry || {};
+    return callAPI("addSolvedQuestions", {
+      studentId,
+      ...restEntry,
+      solvedQuestions: uploadedItems,
+    });
+  },
+
+  deleteSolvedQuestions(studentId, entry) {
+    return callAPI("deleteSolvedQuestions", { studentId, ...entry });
   },
 
   getPrivateProof(value) { return readPrivateStudyProof(value); },

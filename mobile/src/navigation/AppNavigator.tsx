@@ -9,6 +9,7 @@ import { ActivityIndicator, BackHandler, Image, Platform, StyleSheet, Text, Toas
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { AddStudyLogScreen } from '../screens/AddStudyLogScreen';
+import { SolvedQuestionsScreen } from '../screens/SolvedQuestionsScreen';
 import { ChangePasswordScreen } from '../screens/ChangePasswordScreen';
 import { DailyMcqScreen } from '../screens/DailyMcqScreen';
 import { DailyTargetScreen } from '../screens/DailyTargetScreen';
@@ -154,6 +155,8 @@ export const AppNavigator = () => {
       navigationRef.navigate('Main', { screen: 'Material' });
     } else if (link.includes('report')) {
       navigationRef.navigate('Reports');
+    } else if (link.includes('solved')) {
+      navigationRef.navigate('SolvedQuestions');
     } else if (link.includes('tracker')) {
       navigationRef.navigate('Main', { screen: 'Tracker' });
     } else if (link.includes('mcq')) {
@@ -223,6 +226,7 @@ export const AppNavigator = () => {
             <RootStack.Screen name="Reports" component={ReportsScreen} options={{ title: 'Weekly reports' }} />
             <RootStack.Screen name="Leaderboard" component={LeaderboardScreen} options={{ title: 'Leaderboard' }} />
             <RootStack.Screen name="AddStudyLog" component={AddStudyLogScreen} options={{ title: 'Log study hours', presentation: 'modal', animation: 'slide_from_bottom' }} />
+            <RootStack.Screen name="SolvedQuestions" component={SolvedQuestionsScreen} options={{ title: 'Chapter Solved Questions' }} />
             {/* v1.11.0 reform screens */}
             <RootStack.Screen name="Tests" component={TestsScreen} options={{ title: 'Tests' }} />
             <RootStack.Screen name="MentorTest" component={MentorTestScreen} options={{ title: 'Mentor Test' }} />

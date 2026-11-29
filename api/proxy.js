@@ -20,6 +20,7 @@ const MENTOR_API_URL = String(process.env.MENTOR_API_URL || "").replace(/\/$/, "
 const MONGO_DASHBOARD_ACTIONS = new Set([
   "getStats",
   "getStudyLog",
+  "getSolvedQuestions",
   "getWeeklyReports",
   "getAnnouncements",
   "getLeaderboard",
@@ -31,8 +32,68 @@ const MONGO_DASHBOARD_ACTIONS = new Set([
 ]);
 
 const STUDENT_TOOLS = new Set(["messages.thread", "messages.send", "ai.ask", "ai.dailyTarget", "ai.evaluate", "revision.plan"]);
-const STUDENT_WRITES = new Set(["addStudyLog", "deleteStudyLog", "attendance.markAbsent", "attendance.requestLeave", "attendance.cancelLeave", "feedback.read"]);
+const STUDENT_WRITES = new Set(["addStudyLog", "deleteStudyLog", "addSolvedQuestions", "deleteSolvedQuestions", "attendance.markAbsent", "attendance.requestLeave", "attendance.cancelLeave", "feedback.read"]);
 const BLOCKED_MENTOR_WRITES = new Set(["announcements.create", "notes.create", "notes.finalizeUpload", "notes.delete", "students.addNote", "feedback.send"]);
+const PASSWORD_RECOVERY_ROUTES = {
+  forgotPassword: "/api/student-auth/forgot-password",
+  verifyOTP: "/api/student-auth/verify-otp",
+  resetPassword: "/api/student-auth/reset-password"
+};
+
+async function servePasswordRecovery(req, res, action) {
+  const route = PASSWORD_RECOVERY_ROUTES[action];
+  if (!MENTOR_API_URL || !route) {
+    return res.status(503).json({
+      error: "Account recovery is not available right now. Please try again in a minute."
+    });
+  }
+  const payload = (req.body && req.body.payload) || {};
+  const forwardBody = {
+    studentId: String(payload.studentId || req.body?.studentId || "").trim()
+  };
+  if (action === "forgotPassword") {
+    forwardBody.email = String(payload.email || req.body?.email || "").trim();
+  } else if (action === "verifyOTP") {
+    forwardBody.otp = String(payload.otp || req.body?.otp || "").trim();
+  } else if (action === "resetPassword") {
+    forwardBody.password = String(
+      payload.password || payload.newPassword || req.body?.password || req.body?.newPassword || ""
+    );
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35000);
+  try {
+    const upstream = await fetch(`${MENTOR_API_URL}${route}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(forwardBody),
+      signal: controller.signal
+    });
+    const data = await upstream.json().catch(() => null);
+    if (!upstream.ok) {
+      const detail =
+        (data && typeof data.detail === "string" && data.detail) ||
+        (data && typeof data.error === "string" && data.error) ||
+        "Account recovery is temporarily unavailable. Please try again in a minute.";
+      return res.status(upstream.status >= 500 ? upstream.status : 502).json({ error: detail });
+    }
+    const result = data && typeof data.result === "object" && data.result !== null ? data.result : null;
+    if (!result || typeof result.success !== "boolean") {
+      return res.status(502).json({
+        error: "Account recovery returned an unexpected response. Please try again."
+      });
+    }
+    return res.status(200).json({ result });
+  } catch (err) {
+    console.error("Password recovery forward failed:", action, err && err.message);
+    return res.status(502).json({
+      error: "Could not reach the account recovery service. Please try again in a moment."
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 function studentHeaders(req) {
   return {
     "X-Student-Id": String(req.headers?.["x-student-id"] || req.headers?.["X-Student-Id"] || "").trim(),
@@ -83,7 +144,20 @@ async function postAppsScript(url, body) {
 // Every protected dashboard read reaches the current-account boundary.
 // No private cache or ID-keyed in-flight sharing, and no legacy read fallback.
 function emptyReadResult(action) {
-  return action === "getStats" ? {} : [];
+  if (action === "getStats") return {};
+  if (action === "getSolvedQuestions") {
+    return {
+      entries: [],
+      bySubject: {},
+      todaySubjects: [],
+      todaySubmitted: false,
+      totalQuestions: 0,
+      totalSheets: 0,
+      daysSubmitted: 0,
+      streak: 0,
+    };
+  }
+  return [];
 }
 
 async function mongoDashboardRead(action, req) {
@@ -105,6 +179,12 @@ async function mongoDashboardRead(action, req) {
       signal: controller.signal
     });
     if (!dashRes.ok) {
+      if (action === "getSolvedQuestions" && dashRes.status === 403) {
+        const errBody = await dashRes.json().catch(() => null);
+        if (errBody && errBody.detail === "Student action denied.") {
+          return { result: emptyReadResult(action) };
+        }
+      }
       const error = new Error("Protected dashboard request failed.");
       error.status = [401,403].includes(dashRes.status) ? dashRes.status : 502;
       throw error;
@@ -370,13 +450,10 @@ const updateAction = req.body?.action || req.query?.action;
     }
     if (MONGO_DASHBOARD_ACTIONS.has(updateAction) || STUDENT_WRITES.has(updateAction) || updateAction === "saveDeviceToken" || STUDENT_TOOLS.has(updateAction)) {
       res.setHeader("Cache-Control", "no-store");
-      // Compatibility: installed v1.15.2 (build 46) apps send NO session headers —
-      // their generic call() predates the header mechanism. Hard-rejecting them
-      // blanks those students' dashboards ("Student authentication required").
-      // Until the new session-header APK is rolled out fleet-wide, serve
-      // headerless calls exactly like the 15-Oct gateway did — forward as-is;
-      // the backend read/write path performs no header check of its own.
-      // When every student is on the session-header APK, fail closed here again.
+      const hdrs = studentHeaders(req);
+      if (hdrs["X-Student-Id"] && !hdrs["X-Session-Password"]) {
+        return res.status(401).json({ error: "Student authentication required." });
+      }
     }
     if (updateAction === "ai.ask" || updateAction === "ai.dailyTarget" || updateAction === "ai.evaluate" || updateAction === "revision.plan" || updateAction === "messages.thread" || updateAction === "messages.send") {
       await serveMentorTool(req, res, updateAction);
@@ -532,52 +609,10 @@ const updateAction = req.body?.action || req.query?.action;
     }
 
     if (updateAction === "validateStudent") return res.status(503).json({ error: "Student lookup verification unavailable." });
-    if (!["forgotPassword", "verifyOTP", "resetPassword"].includes(updateAction)) {
-      return res.status(403).json({ error: "Unreviewed action denied." });
+    if (Object.prototype.hasOwnProperty.call(PASSWORD_RECOVERY_ROUTES, updateAction)) {
+      return await servePasswordRecovery(req, res, updateAction);
     }
-    if (!process.env.APPS_SCRIPT_URL) {
-      // Study Log writes have already returned through the authoritative
-      // acknowledgement handler above; only other legacy actions reach here.
-      return res.status(503).json({
-        error: `This action is not available right now (${updateAction || "unknown"}).`
-      });
-    }
-
-    const body = JSON.stringify(req.body);
-    let response;
-    let rawText;
-    try {
-      ({ response, rawText } = await postAppsScript(process.env.APPS_SCRIPT_URL, body));
-    } catch (fetchErr) {
-      return res.status(502).json({
-        error: "Google server busy hai. 15 second wait karke ek baar phir try karo."
-      });
-    }
-
-    if (!response.ok) {
-      return res.status(502).json({
-        error: "Google server busy hai. 15 second wait karke ek baar phir try karo."
-      });
-    }
-
-    let data;
-    try {
-      data = JSON.parse(rawText);
-    } catch (parseErr) {
-      return res.status(502).json({
-        error: "Apps Script returned a non-JSON response."
-      });
-    }
-
-    if (updateAction === "validateLogin") {
-      const result = data && data.result;
-      if (result && result.success === true && isClosedCohort(result)) {
-        return res.status(200).json(sept26Closed());
-      }
-    }
-
-    return res.status(200).json(data);
-
+    return res.status(403).json({ error: "Unreviewed action denied." });
   } catch (err) {
     return res.status(500).json({
       error: err.message

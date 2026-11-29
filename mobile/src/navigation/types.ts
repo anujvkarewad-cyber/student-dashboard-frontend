@@ -27,6 +27,7 @@ export type RootStackParamList = {
   Reports: undefined;
   Leaderboard: undefined;
   AddStudyLog: undefined;
+  SolvedQuestions: { chapterId?: string; subject?: string } | undefined;
   // v1.11.0 — reform feature screens
   Tests: undefined;
   MentorTest: { testId: string };

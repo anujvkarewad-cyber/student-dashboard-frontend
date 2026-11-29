@@ -239,9 +239,39 @@ export const DashboardScreen = () => {
           <View style={styles.liveQuizSoonStatus}><Text style={styles.liveQuizSoonStatusText}>COMING SOON</Text></View>
         </View>
 
+        <Pressable
+          onPress={() => navigation.navigate('SolvedQuestions')}
+          style={({ pressed }) => [styles.dailyChallenge, pressed && styles.dailyChallengePressed]}
+        >
+          <View style={styles.dailyAccent} />
+          <View style={styles.dailyChallengeIcon}>
+            <Ionicons name="checkbox-outline" size={24} color={colors.primary} />
+          </View>
+          <View style={styles.dailyChallengeBody}>
+            <View style={styles.dailyChallengeTop}>
+              <Text style={styles.dailyChallengeEyebrow}>CHAPTERWISE TRACKING</Text>
+              <View style={styles.dailyStatus}><Text style={styles.dailyStatusText}>SUBMIT SHEETS</Text></View>
+            </View>
+            <Text style={styles.dailyChallengeTitle}>Chapter Solved Questions</Text>
+            <View style={styles.dailyMetaRow}>
+              <View style={styles.dailyMeta}>
+                <Ionicons name="layers-outline" size={12} color={colors.primary} />
+                <Text style={styles.dailyMetaText}>8 subjects · DT &amp; GST separate</Text>
+              </View>
+              <View style={styles.dailyMeta}>
+                <Ionicons name="document-attach-outline" size={12} color={colors.teal} />
+                <Text style={styles.dailyMetaText}>Optional sheet proof</Text>
+              </View>
+            </View>
+          </View>
+          <View style={styles.dailyArrow}><Ionicons name="arrow-forward" size={18} color={colors.primary} /></View>
+        </Pressable>
+
         <SmartTargetHomeSummary />
         <SectionHeader title="Quick actions" />
         <Card style={styles.actionsCard}>
+          <Action icon="checkbox-outline" label="Submit chapter solved questions" onPress={() => navigation.navigate('SolvedQuestions')} />
+          <View style={styles.actionDivider} />
           <Action icon="infinite-outline" label="Unlimited MCQ practice" onPress={() => navigation.navigate('McqPractice')} />
           <View style={styles.actionDivider} />
           <Action icon={backendMode === 'live-readonly' ? 'eye-outline' : 'add-circle-outline'} label={backendMode === 'live-readonly' ? 'View study history' : 'Log study hours'} onPress={() => navigation.navigate('Tracker')} />

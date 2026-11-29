@@ -1,4 +1,5 @@
-const APP_VERSION = "2.8.7";
+const APP_VERSION = "2.9.2";
+const LIVE_QUIZ_ENABLED = false;
 
 (function () {
   "use strict";
@@ -53,6 +54,8 @@ const APP_VERSION = "2.8.7";
       timerId: null,
       timeLeft: 0,
     },
+    solvedQuestions: null,
+    solvedSubjectFilter: "All",
   };
 
   // ✅ FIX: Add request guard flags
@@ -62,10 +65,12 @@ const APP_VERSION = "2.8.7";
   const VIEW_TITLES = {
     dashboard: "Dashboard",
     tracker: "Daily Study Tracker",
+    solved: "Solved Questions",
     focus: "Focus Room",
     tutor: "Tutor & Messages",
     tests: "Tests",
     mcq: "Daily & Practice MCQ",
+    livequiz: "Live Quiz",
     written: "Written Answers",
     revision: "Revision Planner",
     performance: "Performance",
@@ -87,6 +92,14 @@ const APP_VERSION = "2.8.7";
   async function boot() {
     const loader = $("#boot-loader");
     const loginScreen = $("#login-screen");
+
+    if (!savedStudent && window.UMP_PREVIEW_DEMO?.studentId && window.UMP_PREVIEW_DEMO?.password) {
+      savedStudent = {
+        studentId: window.UMP_PREVIEW_DEMO.studentId,
+        password: window.UMP_PREVIEW_DEMO.password,
+      };
+      localStorage.setItem("ump_student", JSON.stringify(savedStudent));
+    }
 
     if (savedStudent?.studentId) localStorage.removeItem(`ump_cache_${savedStudent.studentId}`);
     if (!savedStudent) {
@@ -198,6 +211,7 @@ const APP_VERSION = "2.8.7";
     if (typeof window.UMP_PRESERVE_TRACKER_DRAFT === 'function') window.UMP_PRESERVE_TRACKER_DRAFT();
     state.stats = {}; state.log = []; state.leaderboard = []; state.reports = [];
     state.announcements = []; state.mentorNotes = []; state.studyNotes = [];
+    state.solvedQuestions = null;
     state.student = null;
     currentStudent = null;
     clearDerivedPrivateUi();
@@ -265,6 +279,7 @@ const APP_VERSION = "2.8.7";
     localStorage.removeItem(`ump_cache_${studentId}`);
     state.stats = {}; state.log = []; state.leaderboard = []; state.reports = [];
     state.announcements = []; state.mentorNotes = []; state.studyNotes = [];
+    state.solvedQuestions = null;
     $("#topbar-streak").textContent = "—";
     const initial = (location.hash || "#dashboard").slice(1);
     navigate(VIEW_TITLES[initial] ? initial : "dashboard");
@@ -297,7 +312,7 @@ const APP_VERSION = "2.8.7";
     if (!active()) return;
     // === Background non-critical data — also parallel, no artificial delays ===
     // Use allSettled so one failure doesn't block others
-    Promise.allSettled([
+    await Promise.allSettled([
       safeFetch(() => api.getStudyLog(studentId), []).then(v => {
         if (!active()) return;
         state.log = v;
@@ -313,77 +328,45 @@ const APP_VERSION = "2.8.7";
         state.studyNotes = v;
         if ((location.hash || "#dashboard").slice(1) === "notes") renderNotes();
       }),
+      safeFetch(() => api.getSolvedQuestions(studentId), null).then(v => {
+        if (!active()) return;
+        state.solvedQuestions = v;
+        updateHomeSolvedSummary();
+        if ((location.hash || "#dashboard").slice(1) === "solved") renderSolvedQuestions();
+      }),
       safeFetch(() => api.getMentorFeedback(studentId), []).then(v => {
         if (!active()) return;
         if (Array.isArray(v) && v.length > 0) showMentorFeedback(v[0]);
       })
-    ]).then(() => {
-      console.log("✅ Background data loaded (parallel)");
-    });
+    ]);
 
-    // notifications: seed baseline (don't toast for stuff that already existed) + start polling
+    if (!active()) return;
+    console.log("✅ Background data loaded (parallel)");
+
+    // Seed baseline AFTER all initial data has arrived so existing items never pop up as false-new toasts
     seedNotifBaseline();
     checkStreakReminder();
     initPullToRefresh();
 
-    // --- Robust FCM registration ---
+    // --- Silent FCM token refresh (only if permission was already granted by user) ---
     (async () => {
-      if (!window.UMP_PUSH) {
-        console.warn("[APP] UMP_PUSH not loaded");
-        return;
-      }
-
-      if (!window.UMP_PUSH.isSupported()) {
-        console.warn("[APP] Push not supported on this browser/device");
-        return;
-      }
-
+      if (!window.UMP_PUSH || !window.UMP_PUSH.isSupported()) return;
       const perm = window.UMP_PUSH.getPermissionState();
-      console.log("[APP] Push permission state:", perm);
-
-      if (perm === "denied") {
-        console.warn("[APP] Push permission previously denied — user needs to enable from browser settings");
-        if (window.__umpShowPushToast) {
-          window.__umpShowPushToast(
-            "🔕 Notifications blocked",
-            "Enable notifications from browser settings to receive mentor updates."
-          );
-        }
-        return;
-      }
-
+      if (perm !== "granted") return;
       const token = await window.UMP_PUSH.requestAndSaveToken(studentId);
-      if (token) {
-        console.log("[APP] Push registered successfully");
-      } else {
-        console.warn("[APP] Push registration failed or permission not granted");
-        if (Notification.permission === "default" && !sessionStorage.getItem("ump_push_prompt_shown")) {
-          sessionStorage.setItem("ump_push_prompt_shown", "1");
-          setTimeout(() => {
-            if (window.__umpShowPushToast) {
-              window.__umpShowPushToast(
-                "🔔 Enable notifications",
-                "Allow notifications to get instant mentor messages and new notes alerts."
-              );
-            }
-          }, 3000);
-        }
-      }
-
+      if (token) console.log("[APP] Push registered silently");
       setInterval(() => {
-        window.UMP_PUSH.refreshIfNeeded(studentId);
+        if (window.UMP_PUSH.getPermissionState() === "granted") {
+          window.UMP_PUSH.refreshIfNeeded(studentId);
+        }
       }, 30 * 60 * 1000);
     })();
 
     if (!state._notifPollStarted) {
       state._notifPollStarted = true;
-      setTimeout(() => {
-        if (!state.student) return;
-        checkForNewNotifications();
-      }, 15000);
       setInterval(() => {
         if (!state.student) return;
-        checkForNewNotifications();
+        checkForNewNotifications(false);
         checkStreakReminder();
       }, 90000);
       setInterval(() => { 
@@ -502,10 +485,12 @@ const APP_VERSION = "2.8.7";
       ({
         dashboard: renderDashboard,
         tracker: renderTracker,
+        solved: renderSolvedQuestions,
         focus: renderFocus,
         tutor: renderTutor,
         tests: renderTests,
         mcq: renderMCQ,
+        livequiz: renderLiveQuiz,
         written: renderWrittenView,
         revision: renderRevisionView,
         performance: renderPerformance,
@@ -613,6 +598,12 @@ const APP_VERSION = "2.8.7";
     $("[data-progressBar]").style.width = pct + "%";
     $("[data-progressPct]").textContent = pct + "% to 1000 hr goal";
 
+    updateHomeSolvedSummary();
+    const homeSolvedBtn = document.getElementById("home-open-solved-btn");
+    if (homeSolvedBtn) {
+      homeSolvedBtn.addEventListener("click", () => navigate("solved"));
+    }
+
     const ctx = document.getElementById("chart-weekly").getContext("2d");
     const labels = lastNDates(7);
     const data = st.last7 || Array(7).fill(0);
@@ -623,15 +614,15 @@ const APP_VERSION = "2.8.7";
         datasets: [{
           label: "Study Hours",
           data,
-          borderColor: "#2563EB",
+          borderColor: "#1D4ED8",
           backgroundColor: (ctx) => {
             const chart = ctx.chart;
             const { ctx: c, chartArea } = chart;
             if (!chartArea) return null;
 
             const gradient = c.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
-            gradient.addColorStop(0, "rgba(37,99,235,.30)");
-            gradient.addColorStop(.6, "rgba(139,92,246,.12)");
+            gradient.addColorStop(0, "rgba(29,78,216,.24)");
+            gradient.addColorStop(.6, "rgba(37,99,235,.08)");
             gradient.addColorStop(1, "rgba(255,255,255,0)");
             return gradient;
           },
@@ -641,7 +632,7 @@ const APP_VERSION = "2.8.7";
           pointRadius: 5,
           pointHoverRadius: 8,
           pointBackgroundColor: "#FFFFFF",
-          pointBorderColor: "#2563EB",
+          pointBorderColor: "#1D4ED8",
           pointBorderWidth: 3,
         }]
       },
@@ -774,6 +765,11 @@ const APP_VERSION = "2.8.7";
     const trackerBtn = $("#open-tracker-form");
     if (trackerBtn) {
       trackerBtn.addEventListener("click", openTrackerModal);
+    }
+
+    const gotoSolvedBtn = $("#tracker-goto-solved-btn");
+    if (gotoSolvedBtn) {
+      gotoSolvedBtn.addEventListener("click", () => navigate("solved"));
     }
 
     const refreshBtn = $("#refresh-tracker-btn");
@@ -1850,63 +1846,37 @@ const APP_VERSION = "2.8.7";
     const old = document.getElementById("mentor-feedback-popup");
     if (old) old.remove();
 
-    if (!document.getElementById("mentor-feedback-style")) {
-      const style = document.createElement("style");
-      style.id = "mentor-feedback-style";
-      style.textContent = `
-        #mentor-feedback-popup .mentor-overlay {
-          position: fixed; inset: 0; z-index: 99999;
-          background: rgba(15, 23, 42, 0.55);
-          display: flex; align-items: center; justify-content: center;
-          padding: 16px;
-        }
-        #mentor-feedback-popup .mentor-popup {
-          background: #fff; border-radius: 16px; padding: 28px;
-          max-width: 420px; width: 100%;
-          box-shadow: 0 20px 60px rgba(0,0,0,0.25);
-          font-family: 'Plus Jakarta Sans', sans-serif;
-        }
-        #mentor-feedback-popup h2 { margin: 0 0 12px; font-size: 20px; }
-        #mentor-feedback-popup .mentor-meta { color: #64748B; font-size: 13px; margin-bottom: 14px; }
-        #mentor-feedback-popup .mentor-message {
-          background: #F8FAFC; border-radius: 10px; padding: 14px;
-          margin-bottom: 20px; line-height: 1.5; color: #1E293B;
-        }
-        #mentor-feedback-popup #mentor-ok-btn {
-          background: #2563EB; color: #fff; border: none;
-          padding: 10px 22px; border-radius: 8px; font-weight: 600;
-          cursor: pointer; width: 100%;
-        }
-      `;
-      document.head.appendChild(style);
-    }
-
     const popup = document.createElement("div");
     popup.id = "mentor-feedback-popup";
+    popup.className = "mentor-feedback-card";
     popup.innerHTML = `
-      <div class="mentor-overlay">
-        <div class="mentor-popup">
-          <h2>📩 Message from Mentor</h2>
-          <div class="mentor-meta">
-            <b>${escapeHtml(feedback.mentor)}</b><br>
-            ${escapeHtml(feedback.date)} ${escapeHtml(feedback.time)}
-          </div>
-          <div class="mentor-message">${escapeHtml(feedback.message)}</div>
-          <button id="mentor-ok-btn">Got It</button>
-        </div>
+      <div class="mentor-fb-head">
+        <div class="mentor-fb-badge"><i class="fa-solid fa-envelope-open-text"></i> Mentor Note</div>
+        <button type="button" class="mentor-fb-close" id="mentor-close-btn" title="Dismiss"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="mentor-fb-meta">
+        <b>${escapeHtml(feedback.mentor || "Mentor")}</b>
+        <span>${escapeHtml(feedback.date || "")} ${escapeHtml(feedback.time || "")}</span>
+      </div>
+      <div class="mentor-fb-msg">${escapeHtml(feedback.message)}</div>
+      <div class="mentor-fb-foot">
+        <button type="button" id="mentor-ok-btn" class="btn-primary sm">Mark as Read</button>
       </div>
     `;
 
     document.body.appendChild(popup);
 
-    document.getElementById("mentor-ok-btn").addEventListener("click", async () => {
-      try {
-        await api.markMentorFeedbackRead(feedback.id);
-      } catch (err) {
-        console.error("Failed to mark feedback read:", err);
+    const dismiss = async (markRead) => {
+      popup.style.opacity = "0";
+      popup.style.transform = "translateY(10px)";
+      if (markRead) {
+        try { await api.markMentorFeedbackRead(feedback.id); } catch (err) { console.error("Failed to mark feedback read:", err); }
       }
-      popup.remove();
-    });
+      setTimeout(() => popup.remove(), 200);
+    };
+
+    document.getElementById("mentor-ok-btn")?.addEventListener("click", () => dismiss(true));
+    document.getElementById("mentor-close-btn")?.addEventListener("click", () => dismiss(false));
   }
 
   function renderMentorNotes(notes) {
@@ -2566,27 +2536,90 @@ const APP_VERSION = "2.8.7";
     } catch (e) { console.warn("Failed to save cleared notifs:", e); }
   }
 
+  function feedItemKey(item) {
+    const raw = item.raw || null;
+    return raw ? (item.type + ':' + (raw.id || raw.weekOf || raw.title || item.sub)) : (item.type + ':' + item.title);
+  }
+
   function clearAllNotifications() {
-    // Persist cleared IDs so they don't come back after refresh/relogin
     state.notifFeed.forEach(item => {
-      const key = item.raw ? (item.type + ':' + (item.raw.id || item.raw.weekOf || item.title)) : (item.type + ':' + item.title);
+      const key = feedItemKey(item);
       if (key) state.notifCleared.add(key);
     });
     saveClearedNotifs();
-    // Also clear feed for current session
     state.notifFeed = [];
     state.notifUnread = 0;
     updateNotifBadge();
     renderNotifPanel();
-    if (window.__umpShowPushToast) window.__umpShowPushToast("✅ Cleared", "All notifications cleared. They will not return.");
+    showToast("fa-circle-check", "Notifications cleared", "Your notification tray is clean.", { tone: "success", duration: 2400 });
   }
 
   function seedNotifBaseline() {
     loadClearedNotifs();
-    (state.announcements || []).forEach(a => state.notifSeen.announcements.add(annKey(a)));
-    (state.mentorNotes || []).forEach(n => state.notifSeen.mentorNotes.add(noteMKey(n)));
-    (state.studyNotes || []).forEach(n => state.notifSeen.notes.add(noteNKey(n)));
-    (state.reports || []).forEach(r => state.notifSeen.reports.add(repKey(r)));
+    const initialFeed = [];
+    (state.announcements || []).forEach((a, i) => {
+      const k = annKey(a);
+      state.notifSeen.announcements.add(k);
+      const item = {
+        icon: "fa-bullhorn",
+        title: a.title || "Announcement",
+        sub: (a.message || a.body || "").slice(0, 96),
+        desc: a.message || a.body || "",
+        type: "announcement",
+        ts: Date.now() - (i + 1) * 1800000,
+        raw: a,
+        nav: "#dashboard",
+        unread: false,
+      };
+      if (!state.notifCleared.has("announcement:" + k) && !state.notifCleared.has(feedItemKey(item)) && initialFeed.length < 4) {
+        initialFeed.push(item);
+      }
+    });
+    (state.mentorNotes || []).forEach((n, i) => {
+      const k = noteMKey(n);
+      state.notifSeen.mentorNotes.add(k);
+      const item = {
+        icon: "fa-comment-dots",
+        title: "Mentor Guidance",
+        sub: (n.note || "").slice(0, 96),
+        desc: n.note || "",
+        type: "mentor",
+        ts: Date.now() - (i + 2) * 3600000,
+        raw: n,
+        nav: "#tutor",
+        unread: false,
+      };
+      if (!state.notifCleared.has("mentor:" + k) && !state.notifCleared.has(feedItemKey(item)) && initialFeed.length < 6) {
+        initialFeed.push(item);
+      }
+    });
+    (state.studyNotes || []).forEach((n) => {
+      state.notifSeen.notes.add(noteNKey(n));
+    });
+    (state.reports || []).forEach((r, i) => {
+      const k = repKey(r);
+      state.notifSeen.reports.add(k);
+      if (i === 0) {
+        const item = {
+          icon: "fa-chart-simple",
+          title: `Weekly Report · ${r.weekOf || "Latest"}`,
+          sub: `${r.weeklyHours ?? 0} hrs logged · ${r.level || "Tracked"}`,
+          desc: `Level: ${r.level || "—"}, Hours: ${r.weeklyHours ?? 0}`,
+          type: "report",
+          ts: Date.now() - 7200000,
+          raw: r,
+          nav: "#reports",
+          unread: false,
+        };
+        if (!state.notifCleared.has("report:" + k) && !state.notifCleared.has(feedItemKey(item))) {
+          initialFeed.push(item);
+        }
+      }
+    });
+    state.notifFeed = initialFeed.slice(0, 8);
+    state.notifUnread = 0;
+    updateNotifBadge();
+    renderNotifPanel();
   }
 
   function updateNotifBadge() {
@@ -2605,18 +2638,11 @@ const APP_VERSION = "2.8.7";
   }
 
   function pushNotif(icon, title, sub, opts = {}) {
-    // Suppress duplicates: check feed and cleared set
-    const raw = opts.raw || null;
-    const dupKey = raw ? (opts.type + ':' + (raw.id || raw.weekOf || raw.title || sub)) : (opts.type + ':' + title);
-    const isDup = state.notifFeed.some(i => {
-      const r = i.raw || null;
-      const k = r ? (i.type + ':' + (r.id || r.weekOf || r.title || i.sub)) : (i.type + ':' + i.title);
-      return k === dupKey;
-    }) || (dupKey ? state.notifCleared.has(dupKey) : false);
-    if (isDup) {
-      console.log("🔕 Suppressed duplicate notification:", title);
-      return;
-    }
+    const candidate = { type: opts.type || "general", raw: opts.raw || null, title: title || "Notification", sub: sub || "" };
+    const dupKey = feedItemKey(candidate);
+    const isDup = state.notifFeed.some(i => feedItemKey(i) === dupKey) || (dupKey ? state.notifCleared.has(dupKey) : false);
+    if (isDup) return false;
+
     const item = {
       icon,
       title: title || "Notification",
@@ -2625,13 +2651,30 @@ const APP_VERSION = "2.8.7";
       type: opts.type || "general",
       ts: Date.now(),
       raw: opts.raw || null,
-      nav: opts.nav || null
+      nav: opts.nav || null,
+      unread: true,
     };
     state.notifFeed.unshift(item);
     state.notifFeed = state.notifFeed.slice(0, 30);
     state.notifUnread++;
     updateNotifBadge();
-    showToast(icon, title, sub, opts);
+    if (!opts.silentToast) {
+      showToast(icon, title, sub, opts);
+    }
+    return true;
+  }
+
+  function inferToastTone(icon, title, explicitTone) {
+    if (explicitTone) return explicitTone;
+    const t = String(title || "");
+    if (icon === "fa-circle-check" || /^✅|saved|enabled|cleared|refreshed|submitted/i.test(t)) return "success";
+    if (icon === "fa-circle-exclamation" || /^❌|failed|error|blocked|could not/i.test(t)) return "error";
+    if (icon === "fa-fire" || /streak|due|pending/i.test(t)) return "warning";
+    return "info";
+  }
+
+  function cleanToastTitle(title) {
+    return String(title || "").replace(/^(?:✅|❌|🔔|🔕|📩|🚀)\s*/u, "").trim() || "Update";
   }
 
   function showToast(icon, title, sub, opts = {}) {
@@ -2640,45 +2683,77 @@ const APP_VERSION = "2.8.7";
       stack = document.createElement("div");
       stack.id = "notif-toast-stack";
       stack.className = "notif-toast-stack";
+      stack.setAttribute("role", "status");
+      stack.setAttribute("aria-live", "polite");
       document.body.appendChild(stack);
     }
+
+    // Keep at most ONE calm, non-intrusive toast visible on screen at any time
+    Array.from(stack.children).forEach((prev) => prev.remove());
+
+    const tone = inferToastTone(icon, title, opts.tone);
+    const resolvedIcon =
+      tone === "success" && icon === "fa-bell" ? "fa-circle-check" :
+      tone === "error" && icon === "fa-bell" ? "fa-circle-exclamation" :
+      (icon || "fa-bell");
+    const cleanTitle = cleanToastTitle(title);
+    const cleanSub = String(sub || "").replace(/\s+/g, " ").trim().slice(0, 92);
+    const duration = Math.max(2200, Math.min(Number(opts.duration) || 3400, 5000));
+
     const el = document.createElement("div");
-    el.className = "notif-toast";
-    const fullDesc = opts.desc && opts.desc !== sub ? `<div class="notif-toast-desc">${escapeHtml(opts.desc.slice(0,180))}</div>` : "";
+    el.className = `notif-toast tone-${tone}`;
+    el.style.setProperty("--toast-ms", `${duration}ms`);
     el.innerHTML = `
-      <div class="notif-toast-icon"><i class="fa-solid ${icon}"></i></div>
-      <div style="flex:1;min-width:0">
-        <div class="notif-toast-title">${escapeHtml(title)}</div>
-        <div class="notif-toast-sub">${escapeHtml((sub || "").slice(0,120))}</div>
-        ${fullDesc}
+      <div class="notif-toast-icon"><i class="fa-solid ${escapeHtml(resolvedIcon)}"></i></div>
+      <div class="notif-toast-body">
+        <div class="notif-toast-title">${escapeHtml(cleanTitle)}</div>
+        ${cleanSub ? `<div class="notif-toast-sub">${escapeHtml(cleanSub)}</div>` : ""}
       </div>
-      <button class="notif-toast-close" style="background:none;border:none;color:#94A3B8;cursor:pointer;margin-left:8px"><i class="fa-solid fa-xmark"></i></button>
+      <button type="button" class="notif-toast-close" aria-label="Dismiss notification"><i class="fa-solid fa-xmark"></i></button>
+      <span class="notif-toast-bar"></span>
     `;
-    if (opts.nav) {
-      el.style.cursor = "pointer";
+
+    const dismiss = () => {
+      if (!el.parentNode || el.dataset.closing) return;
+      el.dataset.closing = "1";
+      el.classList.add("is-leaving");
+      setTimeout(() => el.remove(), 200);
+    };
+
+    if (opts.onClick || opts.nav) {
+      el.classList.add("is-clickable");
       el.addEventListener("click", (e) => {
-        if (!e.target.closest(".notif-toast-close")) {
+        if (e.target.closest(".notif-toast-close")) return;
+        if (typeof opts.onClick === "function") {
+          opts.onClick();
+        } else if (opts.nav) {
           if (opts.nav.startsWith("#")) location.hash = opts.nav;
           else navigate(opts.nav);
-          el.remove();
         }
+        dismiss();
       });
     }
-    el.querySelector(".notif-toast-close").addEventListener("click", () => {
-      el.style.opacity = "0";
-      setTimeout(() => el.remove(), 300);
+
+    el.querySelector(".notif-toast-close")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      dismiss();
     });
+
+    let timer = setTimeout(dismiss, duration);
+    el.addEventListener("mouseenter", () => {
+      clearTimeout(timer);
+      el.classList.add("is-paused");
+    });
+    el.addEventListener("mouseleave", () => {
+      el.classList.remove("is-paused");
+      timer = setTimeout(dismiss, 1600);
+    });
+
     stack.appendChild(el);
-    setTimeout(() => {
-      if (!el.parentNode) return;
-      el.style.transition = "opacity .3s ease, transform .3s ease";
-      el.style.opacity = "0";
-      el.style.transform = "translateX(30px)";
-      setTimeout(() => el.remove(), 300);
-    }, 6000);
   }
 
-  window.__umpShowPushToast = (title, body, nav) => showToast("fa-bell", title, body, { desc: body, nav: nav || null });
+  window.__umpShowPushToast = (title, body, nav) =>
+    showToast("fa-bell", title, body, { nav: nav || null });
 
   async function safeFetch(fn, fallback) {
     try {
@@ -2710,19 +2785,18 @@ const APP_VERSION = "2.8.7";
         safeFetch(() => api.getWeeklyReports(state.student.studentId), state.reports)
       ]);
       if (!active()) return 0;
-      let newCount = 0;
+      const queuedNew = [];
       (announcements || []).forEach(a => {
         const k = annKey(a);
         const clearedKey = 'announcement:' + k;
-        if (state.notifCleared.has(clearedKey)) return; // Suppress cleared notifications
+        if (state.notifCleared.has(clearedKey)) return;
         if (!state.notifSeen.announcements.has(k)) {
           state.notifSeen.announcements.add(k);
-          newCount++;
-          pushNotif("fa-bullhorn", a.title || "New announcement", (a.message||"").slice(0,100) || a.title || "", {
-            desc: a.message || a.body || "",
-            type: "announcement",
-            raw: a,
-            nav: "#dashboard"
+          queuedNew.push({
+            icon: "fa-bullhorn",
+            title: a.title || "New announcement",
+            sub: (a.message || a.body || "").slice(0, 96) || a.title || "",
+            opts: { desc: a.message || a.body || "", type: "announcement", raw: a, nav: "#dashboard", silentToast: true }
           });
         }
       });
@@ -2732,12 +2806,11 @@ const APP_VERSION = "2.8.7";
         if (state.notifCleared.has(clearedKey)) return;
         if (!state.notifSeen.mentorNotes.has(k)) {
           state.notifSeen.mentorNotes.add(k);
-          newCount++;
-          pushNotif("fa-comment-dots", "New mentor note", (n.note || "").slice(0, 100), {
-            desc: n.note || "",
-            type: "mentor",
-            raw: n,
-            nav: "#dashboard"
+          queuedNew.push({
+            icon: "fa-comment-dots",
+            title: "New mentor note",
+            sub: (n.note || "").slice(0, 96),
+            opts: { desc: n.note || "", type: "mentor", raw: n, nav: "#tutor", silentToast: true }
           });
         }
       });
@@ -2747,12 +2820,11 @@ const APP_VERSION = "2.8.7";
         if (state.notifCleared.has(clearedKey)) return;
         if (!state.notifSeen.notes.has(k)) {
           state.notifSeen.notes.add(k);
-          newCount++;
-          pushNotif("fa-file-pdf", "New study material", n.title || "", {
-            desc: `${n.subject || ""} ${n.category || ""} - ${n.title || ""} ${n.description || ""}`.trim(),
-            type: "notes",
-            raw: n,
-            nav: "#notes"
+          queuedNew.push({
+            icon: "fa-file-pdf",
+            title: "New study material",
+            sub: n.title || "",
+            opts: { desc: `${n.subject || ""} ${n.category || ""} - ${n.title || ""}`.trim(), type: "notes", raw: n, nav: "#notes", silentToast: true }
           });
         }
       });
@@ -2762,15 +2834,37 @@ const APP_VERSION = "2.8.7";
         if (state.notifCleared.has(clearedKey)) return;
         if (!state.notifSeen.reports.has(k)) {
           state.notifSeen.reports.add(k);
-          newCount++;
-          pushNotif("fa-envelope-open-text", "Weekly report ready", r.weekOf || "", {
-            desc: `Level: ${r.level || ""}, Hours: ${r.weeklyHours || ""}, Rank: ${r.rank || ""}`,
-            type: "report",
-            raw: r,
-            nav: "#reports"
+          queuedNew.push({
+            icon: "fa-chart-simple",
+            title: "Weekly report ready",
+            sub: r.weekOf || "",
+            opts: { desc: `Level: ${r.level || ""}, Hours: ${r.weeklyHours || ""}`, type: "report", raw: r, nav: "#reports", silentToast: true }
           });
         }
       });
+
+      let newCount = 0;
+      queuedNew.forEach((entry) => {
+        if (pushNotif(entry.icon, entry.title, entry.sub, entry.opts)) newCount++;
+      });
+
+      // Show at most ONE calm toast even if multiple items arrived together
+      if (newCount === 1) {
+        const first = queuedNew[0];
+        showToast(first.icon, first.title, first.sub, { nav: first.opts.nav });
+      } else if (newCount > 1) {
+        showToast("fa-bell", `${newCount} new updates`, "Tap to open your notification tray.", {
+          onClick: () => {
+            if (notifPanel) {
+              notifPanel.hidden = false;
+              renderNotifPanel();
+              state.notifUnread = 0;
+              updateNotifBadge();
+            }
+          }
+        });
+      }
+
       state.announcements = announcements;
       state.mentorNotes = mentorNotes;
       state.studyNotes = studyNotes;
@@ -2826,41 +2920,90 @@ const APP_VERSION = "2.8.7";
     if (localStorage.getItem(storageKey)) return;
     if (isToday(state.stats.lastSubmission)) return;
     localStorage.setItem(storageKey, "1");
+    // Place quietly in the Notification Bell without throwing an intrusive popup over the screen
     pushNotif(
       "fa-fire",
-      "Your streak may break tonight",
-      "You have not logged study hours today. Open Daily Study Tracker and add today's entry.",
-      { desc: "Maintain your daily streak by logging study hours before midnight.", type: "streak", nav: "#tracker" }
+      "Log today's study hours",
+      "Keep your daily streak going before midnight.",
+      { desc: "Open Daily Study Tracker to log today's progress.", type: "streak", nav: "#tracker", silentToast: true }
     );
   }
 
   function renderNotifPanel() {
     if (!notifPanelList) return;
-    // Filter out cleared notifications (persistent across relogin/refresh)
-    const visibleFeed = state.notifFeed.filter(item => {
-      const raw = item.raw || null;
-      const key = raw ? (item.type + ':' + (raw.id || raw.weekOf || raw.title || item.sub)) : (item.type + ':' + item.title);
-      return !state.notifCleared.has(key);
-    });
-    if (!visibleFeed.length) {
-      notifPanelList.innerHTML = `<div class="notif-empty">No notifications yet.<br><small style="color:#94A3B8">Pull down to refresh ↕️</small></div>`;
-      return;
-    }
-    notifPanelList.innerHTML = visibleFeed.map((n, idx) => `
-      <div class="notif-item ${n.type ? 'notif-type-'+n.type : ''}" data-idx="${idx}" data-nav="${n.nav || ''}" style="cursor:${n.nav ? 'pointer' : 'default'}">
-        <div class="notif-item-icon"><i class="fa-solid ${n.icon}"></i></div>
-        <div style="flex:1;min-width:0">
-          <div class="notif-item-title" style="display:flex;justify-content:space-between;gap:8px;align-items:center">
-            <span style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(n.title)}</span>
-            <span style="font-size:10px;color:#94A3B8;white-space:nowrap">${timeAgo(n.ts)}</span>
+    const visibleFeed = state.notifFeed.filter(item => !state.notifCleared.has(feedItemKey(item)));
+
+    const canOfferPush =
+      window.UMP_PUSH &&
+      typeof window.UMP_PUSH.isSupported === "function" &&
+      window.UMP_PUSH.isSupported() &&
+      window.UMP_PUSH.getPermissionState() === "default";
+
+    const pushOptInHtml = canOfferPush
+      ? `
+        <div class="notif-push-optin" id="notif-push-optin">
+          <div class="notif-push-optin-copy">
+            <i class="fa-regular fa-bell"></i>
+            <span>Get instant mentor alerts</span>
           </div>
-          <div class="notif-item-sub" style="margin-top:2px">${escapeHtml(n.sub || "")}</div>
-          ${n.desc && n.desc !== n.sub ? `<div class="notif-item-desc" style="margin-top:6px;font-size:12px;color:#475569;line-height:1.4;background:#F8FAFC;padding:6px 8px;border-radius:6px;white-space:normal;word-break:break-word">${escapeHtml(n.desc.slice(0,200))}${n.desc.length>200?'...':''}</div>` : ""}
-          ${n.type ? `<span style="display:inline-block;margin-top:6px;font-size:10px;padding:2px 6px;border-radius:10px;background:#EEF2FF;color:#4F46E5;text-transform:uppercase">${escapeHtml(n.type)}</span>` : ""}
+          <button type="button" class="notif-push-optin-btn" id="notif-push-enable-btn">Enable</button>
         </div>
-      </div>
-    `).join("");
-    notifPanelList.querySelectorAll("[data-nav]").forEach(el => {
+      `
+      : "";
+
+    if (!visibleFeed.length) {
+      notifPanelList.innerHTML = `
+        ${pushOptInHtml}
+        <div class="notif-empty">
+          <div class="notif-empty-icon"><i class="fa-regular fa-bell-slash"></i></div>
+          <div class="notif-empty-title">You're all caught up</div>
+          <div class="notif-empty-sub">Mentor updates, chapters and weekly reports appear here.</div>
+        </div>
+      `;
+    } else {
+      const typeLabels = {
+        announcement: "Announcement",
+        mentor: "Mentor",
+        notes: "Notes",
+        report: "Report",
+        streak: "Reminder",
+        general: "Update"
+      };
+      notifPanelList.innerHTML =
+        pushOptInHtml +
+        visibleFeed.map((n, idx) => `
+          <div class="notif-item ${n.unread ? "is-unread" : ""}" data-idx="${idx}" data-nav="${escapeHtml(n.nav || "")}">
+            <div class="notif-item-icon type-${escapeHtml(n.type || "general")}">
+              <i class="fa-solid ${escapeHtml(n.icon || "fa-bell")}"></i>
+            </div>
+            <div class="notif-item-content">
+              <div class="notif-item-top">
+                <span class="notif-item-title">${escapeHtml(n.title)}</span>
+                <span class="notif-item-time">${timeAgo(n.ts)}</span>
+              </div>
+              ${n.sub ? `<div class="notif-item-sub">${escapeHtml(n.sub)}</div>` : ""}
+              <span class="notif-item-tag">${escapeHtml(typeLabels[n.type] || n.type || "Update")}</span>
+            </div>
+          </div>
+        `).join("");
+    }
+
+    document.getElementById("notif-push-enable-btn")?.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Enabling…";
+      const sid = state.student?.studentId;
+      const t = sid && window.UMP_PUSH ? await window.UMP_PUSH.requestAndSaveToken(sid, { force: true }) : null;
+      renderNotifPanel();
+      if (t) {
+        showToast("fa-circle-check", "Alerts enabled", "You'll receive mentor updates right away.", { tone: "success" });
+      } else {
+        showToast("fa-circle-exclamation", "Permission not granted", "Enable notifications in browser site settings if needed.", { tone: "error" });
+      }
+    });
+
+    notifPanelList.querySelectorAll(".notif-item[data-nav]").forEach(el => {
       el.addEventListener("click", () => {
         const nav = el.getAttribute("data-nav");
         if (nav) {
@@ -2879,6 +3022,7 @@ const APP_VERSION = "2.8.7";
       notifPanel.hidden = !willOpen;
       if (willOpen) {
         renderNotifPanel();
+        state.notifFeed.forEach(item => { item.unread = false; });
         state.notifUnread = 0;
         updateNotifBadge();
       }
@@ -2888,11 +3032,15 @@ const APP_VERSION = "2.8.7";
     });
     const panelHead = document.querySelector(".notif-panel-head");
     if (panelHead && !document.getElementById("notif-refresh-btn")) {
+      panelHead.innerHTML = `<span class="notif-panel-title">Notifications</span><div class="notif-panel-actions"></div>`;
+      const actionsWrap = panelHead.querySelector(".notif-panel-actions");
+
       const refreshBtn = document.createElement("button");
+      refreshBtn.type = "button";
       refreshBtn.id = "notif-refresh-btn";
+      refreshBtn.className = "notif-head-btn";
       refreshBtn.innerHTML = '<i class="fa-solid fa-rotate"></i>';
-      refreshBtn.title = "Refresh notifications";
-      refreshBtn.style.cssText = "background:none;border:none;cursor:pointer;color:#64748B;padding:4px 8px;border-radius:6px;margin-left:auto";
+      refreshBtn.title = "Check for updates";
       refreshBtn.addEventListener("click", async (e) => {
         e.stopPropagation();
         refreshBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
@@ -2902,24 +3050,19 @@ const APP_VERSION = "2.8.7";
         refreshBtn.innerHTML = '<i class="fa-solid fa-rotate"></i>';
         refreshBtn.disabled = false;
       });
-      panelHead.style.display = "flex";
-      panelHead.style.alignItems = "center";
-      panelHead.style.justifyContent = "space-between";
-      panelHead.appendChild(refreshBtn);
+      actionsWrap.appendChild(refreshBtn);
 
-      // ✅ Persistent Clear All notifications button
       const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
       clearBtn.id = "notif-clear-all-btn";
-      clearBtn.innerHTML = '<i class="fa-solid fa-trash-can"></i> Clear All';
-      clearBtn.title = "Clear all notifications permanently";
-      clearBtn.style.cssText = "background:none;border:none;cursor:pointer;color:#EF4444;padding:4px 10px;border-radius:6px;font-size:11px;font-weight:700;margin-left:8px;";
+      clearBtn.className = "notif-head-clear";
+      clearBtn.textContent = "Clear";
+      clearBtn.title = "Clear all notifications";
       clearBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (confirm("Clear all notifications? They will not return after refresh or relogin.")) {
-          clearAllNotifications();
-        }
+        clearAllNotifications();
       });
-      panelHead.appendChild(clearBtn);
+      actionsWrap.appendChild(clearBtn);
     }
   }
 
@@ -2931,41 +3074,30 @@ const APP_VERSION = "2.8.7";
     const indicator = document.createElement("div");
     indicator.id = "pull-refresh-indicator";
     indicator.style.cssText = `
-      position: fixed; top: 0; left: 0; right: 0; height: 60px;
+      position: fixed; top: 0; left: 0; right: 0; height: 56px;
       display: flex; align-items: center; justify-content: center;
-      background: linear-gradient(180deg, rgba(255,255,255,0.95) 0%, rgba(248,250,252,0.9) 100%);
-      backdrop-filter: blur(8px);
+      background: #FFFFFF;
       border-bottom: 1px solid #E2E8F0;
       transform: translateY(-100%);
       transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
       z-index: 9999;
       font-family: 'Plus Jakarta Sans', sans-serif;
-      font-size: 14px; color: #475569; gap: 10px;
+      font-size: 13.5px; font-weight: 600; color: #334155; gap: 10px;
     `;
     indicator.innerHTML = `
-      <span id="pull-refresh-icon" style="width:28px;height:28px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:#EEF2FF;color:#4F46E5;transition:transform 0.2s"><i class="fa-solid fa-arrow-down"></i></span>
+      <span id="pull-refresh-icon" style="width:28px;height:28px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:#EFF6FF;color:#1D4ED8;transition:transform 0.2s"><i class="fa-solid fa-arrow-down"></i></span>
       <span id="pull-refresh-text">Pull to refresh</span>
     `;
     document.body.appendChild(indicator);
-    const style = document.createElement("style");
-    style.id = "pull-refresh-style";
-    style.textContent = `
-      @keyframes pullSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-      .pull-refreshing #pull-refresh-icon { animation: pullSpin 0.8s linear infinite; background:#2563EB !important; color:#fff !important; }
-      .notif-item:hover { background:#F8FAFC; }
-      .notif-item { padding:12px; border-bottom:1px solid #F1F5F9; display:flex; gap:10px; transition:background 0.15s; }
-      .notif-item:last-child { border-bottom:none; }
-      .notif-item-icon { width:36px; height:36px; border-radius:10px; background:#EEF2FF; color:#4F46E5; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
-      .notif-panel { max-height: 70vh; overflow-y:auto; }
-      .notif-panel-head { padding:12px 16px; font-weight:700; border-bottom:1px solid #F1F5F9; position:sticky; top:0; background:#fff; z-index:1; }
-      .notif-toast { display:flex; gap:12px; padding:14px 16px; background:#fff; border-radius:12px; box-shadow:0 10px 30px rgba(0,0,0,0.12); border:1px solid #E2E8F0; min-width:300px; max-width:380px; margin-bottom:10px; }
-      .notif-toast-stack { position:fixed; top:20px; right:20px; z-index:100002; display:flex; flex-direction:column; gap:8px; }
-      .notif-toast-icon { width:40px;height:40px;border-radius:10px;background:#EEF2FF;color:#4F46E5;display:flex;align-items:center;justify-content:center;flex-shrink:0; }
-      .notif-toast-title { font-weight:700; font-size:14px; color:#0F172A; }
-      .notif-toast-sub { font-size:13px; color:#475569; margin-top:2px; }
-      .notif-toast-desc { font-size:12px; color:#64748B; margin-top:6px; background:#F8FAFC; padding:6px 8px; border-radius:6px; }
-    `;
-    document.head.appendChild(style);
+    if (!document.getElementById("pull-refresh-style")) {
+      const style = document.createElement("style");
+      style.id = "pull-refresh-style";
+      style.textContent = `
+        @keyframes pullSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .pull-refreshing #pull-refresh-icon { animation: pullSpin 0.8s linear infinite; background:#1D4ED8 !important; color:#fff !important; }
+      `;
+      document.head.appendChild(style);
+    }
   }
 
   async function refreshCurrentView() {
@@ -3181,5 +3313,376 @@ const APP_VERSION = "2.8.7";
       });
     });
   });
+
+  // ============ LIVE QUIZ (COMING SOON) ============
+  function renderLiveQuiz() {
+    if (LIVE_QUIZ_ENABLED && window.UMP_LIVE_QUIZ && typeof window.UMP_LIVE_QUIZ.mount === "function") {
+      window.UMP_LIVE_QUIZ.mount(document.getElementById("view-container"));
+    }
+  }
+
+  // ============ MENTOR-CHAPTER SOLVED QUESTIONS ============
+  const SOLVED_SUBJECTS = ["Accounts", "Law", "DT", "GST", "Costing", "Audit", "FM", "SM"];
+
+  function updateHomeSolvedSummary() {
+    const el = document.getElementById("home-solved-summary");
+    if (!el) return;
+    const sq = state.solvedQuestions;
+    if (!sq) return;
+    const assigned = Array.isArray(sq.assignedChapters) ? sq.assignedChapters : [];
+    const pending = assigned.filter((c) => !c.submitted).length;
+    const done = assigned.filter((c) => c.submitted).length;
+    if (assigned.length > 0) {
+      el.textContent = `${pending} Pending · ${done} Completed Mentor Chapters · ${sq.totalQuestions || 0} Total Questions Solved`;
+    } else if ((sq.totalQuestions || 0) > 0) {
+      el.textContent = `${sq.totalQuestions} Questions Solved across ${sq.daysSubmitted || 0} days (separate from Daily Study Tracker).`;
+    }
+  }
+
+  function readSolvedProofFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file) return resolve(null);
+      compressProofImage(file).then((compressed) => {
+        if (compressed) {
+          const base = String(file.name || "sheet").replace(/\.[^.]+$/, "");
+          return resolve({ fileName: base + ".jpg", mimeType: "image/jpeg", base64: compressed });
+        }
+        if (file.size > 15 * 1024 * 1024) {
+          return reject(new Error("File is too large — attach a PDF or photo under 15 MB."));
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || "");
+          resolve({
+            fileName: file.name || "sheet.pdf",
+            mimeType: file.type || "application/pdf",
+            base64: res.includes(",") ? res.split(",")[1] : res,
+          });
+        };
+        reader.onerror = () => reject(new Error("Could not read proof file."));
+        reader.readAsDataURL(file);
+      });
+    });
+  }
+
+  function openSolvedChapterModal(preselectedChapterId = "", preselectedSubject = "") {
+    const modal = document.getElementById("solved-chapter-modal");
+    if (!modal || !state.student) return;
+    const sq = state.solvedQuestions || {};
+    const assigned = Array.isArray(sq.assignedChapters) ? sq.assignedChapters : [];
+
+    const chapterSel = document.getElementById("sq-input-chapter");
+    const subjWrap = document.getElementById("sq-manual-subject-wrap");
+    const nameWrap = document.getElementById("sq-manual-name-wrap");
+    const subjSel = document.getElementById("sq-input-subject");
+    const nameInput = document.getElementById("sq-input-sheet-name");
+    const countInput = document.getElementById("sq-input-count");
+    const dateInput = document.getElementById("sq-input-date");
+    const proofInput = document.getElementById("sq-input-proof-file");
+    const proofExisting = document.getElementById("sq-proof-existing");
+    const notesInput = document.getElementById("sq-input-notes");
+    const errBox = document.getElementById("sq-modal-error");
+
+    if (errBox) { errBox.style.display = "none"; errBox.textContent = ""; }
+    if (proofInput) proofInput.value = "";
+    const todayIso = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    if (dateInput) {
+      dateInput.max = todayIso;
+      dateInput.value = todayIso;
+    }
+
+    const opts = [];
+    assigned.forEach((ch) => {
+      const tag = ch.submitted ? `✓ Done (${ch.questionsSolved} Qs)` : "Pending";
+      opts.push(
+        `<option value="${escapeHtml(ch.chapterId)}">${escapeHtml(ch.subject)} — ${escapeHtml(ch.chapterName)} [${tag}]</option>`
+      );
+    });
+    opts.push(`<option value="__custom__">+ Other / Self-Practice Sheet</option>`);
+    chapterSel.innerHTML = opts.join("");
+
+    if (preselectedChapterId && assigned.some((c) => c.chapterId === preselectedChapterId)) {
+      chapterSel.value = preselectedChapterId;
+    } else if (assigned.length > 0) {
+      const firstPending = assigned.find((c) => !c.submitted && (!preselectedSubject || c.subject === preselectedSubject));
+      chapterSel.value = firstPending ? firstPending.chapterId : assigned[0].chapterId;
+    } else {
+      chapterSel.value = "__custom__";
+    }
+
+    const syncChapterFields = () => {
+      const cid = chapterSel.value;
+      const chosen = assigned.find((c) => c.chapterId === cid);
+      if (chosen) {
+        subjWrap.style.display = "none";
+        nameWrap.style.display = "none";
+        subjSel.value = chosen.subject;
+        nameInput.value = chosen.chapterName;
+        countInput.value = chosen.questionsSolved > 0 ? chosen.questionsSolved : (chosen.targetQuestions > 0 ? chosen.targetQuestions : "");
+        notesInput.value = chosen.notes || "";
+        proofExisting.textContent = chosen.proofUrl ? "Existing practice sheet attached (upload new file to replace)." : "";
+      } else {
+        subjWrap.style.display = "";
+        nameWrap.style.display = "";
+        if (preselectedSubject && SOLVED_SUBJECTS.includes(preselectedSubject)) {
+          subjSel.value = preselectedSubject;
+        }
+        nameInput.value = "";
+        countInput.value = "";
+        notesInput.value = "";
+        proofExisting.textContent = "";
+      }
+    };
+
+    chapterSel.onchange = syncChapterFields;
+    syncChapterFields();
+    modal.hidden = false;
+  }
+
+  function closeSolvedChapterModal() {
+    const modal = document.getElementById("solved-chapter-modal");
+    if (modal) modal.hidden = true;
+  }
+
+  document.getElementById("sq-modal-close")?.addEventListener("click", closeSolvedChapterModal);
+  document.getElementById("sq-modal-cancel")?.addEventListener("click", closeSolvedChapterModal);
+  document.getElementById("sq-modal-submit")?.addEventListener("click", async () => {
+    if (!state.student) return;
+    const submitBtn = document.getElementById("sq-modal-submit");
+    const errBox = document.getElementById("sq-modal-error");
+    const chapterVal = document.getElementById("sq-input-chapter")?.value || "__custom__";
+    const subjVal = document.getElementById("sq-input-subject")?.value || "DT";
+    const sheetVal = (document.getElementById("sq-input-sheet-name")?.value || "").trim();
+    const countVal = parseInt(document.getElementById("sq-input-count")?.value || "0", 10);
+    const dateVal = document.getElementById("sq-input-date")?.value || "";
+    const notesVal = (document.getElementById("sq-input-notes")?.value || "").trim();
+    const proofFile = document.getElementById("sq-input-proof-file")?.files?.[0] || null;
+
+    if (!countVal || countVal < 1 || countVal > 500) {
+      errBox.textContent = "Enter how many questions you solved (1 to 500).";
+      errBox.style.display = "block";
+      return;
+    }
+
+    submitBtn.disabled = true;
+    const origHtml = submitBtn.innerHTML;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Submitting...';
+    errBox.style.display = "none";
+
+    try {
+      let encodedProof = null;
+      if (proofFile) {
+        encodedProof = await readSolvedProofFile(proofFile);
+      }
+
+      const item = {
+        count: countVal,
+        notes: notesVal,
+      };
+      if (chapterVal && chapterVal !== "__custom__") {
+        item.chapterId = chapterVal;
+      } else {
+        item.subject = subjVal;
+        item.sheetName = sheetVal || `${subjVal} Practice Sheet`;
+      }
+      if (encodedProof) item.sheetFile = encodedProof;
+
+      const res = await api.addSolvedQuestions(state.student.studentId, {
+        date: dateVal,
+        solvedQuestions: [item],
+      });
+      if (!res || res.success === false) {
+        throw new Error((res && res.message) || "Submission failed.");
+      }
+      state.solvedQuestions = res.summary || (await api.getSolvedQuestions(state.student.studentId));
+      updateHomeSolvedSummary();
+      closeSolvedChapterModal();
+      showToast("fa-circle-check", "Chapter submitted", `${countVal} solved questions recorded.`, { tone: "success" });
+      if ((location.hash || "#dashboard").slice(1) === "solved") {
+        renderSolvedQuestions();
+      }
+    } catch (err) {
+      errBox.textContent = err.message || "Could not submit solved questions.";
+      errBox.style.display = "block";
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = origHtml;
+    }
+  });
+
+  async function renderSolvedQuestions() {
+    if (!state.student) return;
+    const fence = privateFence();
+    if (!state.solvedQuestions) {
+      state.solvedQuestions = await safeFetch(() => api.getSolvedQuestions(state.student.studentId), {
+        entries: [],
+        assignedChapters: [],
+        totalQuestions: 0,
+        totalSheets: 0,
+      });
+      if (!fence()) return;
+    }
+    const sq = state.solvedQuestions || {};
+    const assigned = Array.isArray(sq.assignedChapters) ? sq.assignedChapters : [];
+    const entries = Array.isArray(sq.entries) ? sq.entries : [];
+
+    const completedCount = assigned.filter((c) => c.submitted).length;
+    const pendingCount = assigned.filter((c) => !c.submitted).length;
+    const elDone = document.getElementById("sq-kpi-completed");
+    const elPend = document.getElementById("sq-kpi-pending");
+    const elTotQ = document.getElementById("sq-kpi-total-q");
+    const elSheets = document.getElementById("sq-kpi-sheets");
+    if (elDone) elDone.textContent = completedCount;
+    if (elPend) elPend.textContent = pendingCount;
+    if (elTotQ) elTotQ.textContent = sq.totalQuestions ?? 0;
+    if (elSheets) elSheets.textContent = sq.totalSheets ?? 0;
+    updateHomeSolvedSummary();
+
+    const subjBar = document.getElementById("sq-subj-bar");
+    if (subjBar) {
+      const filters = ["All", ...SOLVED_SUBJECTS];
+      subjBar.innerHTML = filters
+        .map(
+          (s) =>
+            `<button type="button" class="sq-subj-btn ${state.solvedSubjectFilter === s ? "active" : ""}" data-sq-subj="${s}">${s === "All" ? "All Subjects" : s}</button>`
+        )
+        .join("");
+      $$("[data-sq-subj]", subjBar).forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.solvedSubjectFilter = btn.dataset.sqSubj;
+          renderSolvedQuestions();
+        });
+      });
+    }
+
+    const chapGrid = document.getElementById("sq-chapters-container");
+    if (chapGrid) {
+      const visibleChapters =
+        state.solvedSubjectFilter === "All"
+          ? assigned
+          : assigned.filter((c) => c.subject === state.solvedSubjectFilter);
+
+      if (!visibleChapters.length) {
+        chapGrid.innerHTML = `<div class="muted" style="grid-column:1/-1; padding:18px; border:1px dashed #CBD5E1; border-radius:12px;">No mentor chapters assigned${state.solvedSubjectFilter !== "All" ? ` for ${escapeHtml(state.solvedSubjectFilter)}` : ""} yet. You can still log practice questions using <b>Submit Solved Questions</b> above.</div>`;
+      } else {
+        chapGrid.innerHTML = visibleChapters
+          .map((ch) => {
+            const metaParts = [];
+            if (ch.targetQuestions > 0) metaParts.push(`Target: ${ch.targetQuestions} Qs`);
+            if (ch.dueDate) metaParts.push(`Due: ${dayShort(ch.dueDate)}`);
+            if (ch.submitted && ch.submittedDate) metaParts.push(`Submitted: ${dayShort(ch.submittedDate)}`);
+            return `
+              <div class="sq-chapter-card ${ch.submitted ? "is-done" : "is-pending"}" data-testid="student-chapter-${escapeHtml(ch.chapterId)}">
+                <div>
+                  <div class="sq-chapter-top">
+                    <span class="sq-subj-tag">${escapeHtml(ch.subject)}</span>
+                    <span class="sq-status-pill ${ch.submitted ? "done" : "pending"}">
+                      ${ch.submitted ? `<i class="fa-solid fa-circle-check"></i> Submitted · ${ch.questionsSolved} Qs` : `<i class="fa-regular fa-clock"></i> Pending`}
+                    </span>
+                  </div>
+                  <div class="sq-chapter-name">${escapeHtml(ch.chapterName)}</div>
+                  <div class="sq-chapter-meta">${escapeHtml(metaParts.join(" · ") || "Assigned by Mentor")}</div>
+                </div>
+                <div class="sq-chapter-actions">
+                  ${
+                    ch.proofUrl
+                      ? `<a href="${escapeHtml(ch.proofUrl)}" target="_blank" rel="noopener noreferrer" class="btn-secondary sm" style="padding:6px 10px; font-size:12px;"><i class="fa-solid fa-file-lines"></i> Sheet</a>`
+                      : `<span></span>`
+                  }
+                  <button type="button" class="${ch.submitted ? "btn-secondary" : "btn-primary"} sm" data-sq-submit-cid="${escapeHtml(ch.chapterId)}" style="padding:7px 14px; font-size:12.5px;">
+                    <i class="fa-solid ${ch.submitted ? "fa-pen" : "fa-paper-plane"}"></i>
+                    ${ch.submitted ? "Update" : "Submit Chapter"}
+                  </button>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+
+        $$("[data-sq-submit-cid]", chapGrid).forEach((btn) => {
+          btn.addEventListener("click", () => {
+            openSolvedChapterModal(btn.dataset.sqSubmitCid, "");
+          });
+        });
+      }
+    }
+
+    document.getElementById("sq-open-modal-btn")?.addEventListener("click", () => {
+      openSolvedChapterModal(
+        "",
+        state.solvedSubjectFilter !== "All" ? state.solvedSubjectFilter : ""
+      );
+    });
+
+    document.getElementById("sq-refresh-btn")?.addEventListener("click", async () => {
+      const btn = document.getElementById("sq-refresh-btn");
+      if (btn) btn.disabled = true;
+      try {
+        state.solvedQuestions = await api.getSolvedQuestions(state.student.studentId);
+        renderSolvedQuestions();
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    const histBody = document.getElementById("sq-history-tbody");
+    if (histBody) {
+      const flatRows = [];
+      entries.forEach((dayEntry) => {
+        (dayEntry.items || []).forEach((it) => {
+          flatRows.push({
+            date: dayEntry.date,
+            subject: it.subject,
+            chapterId: it.chapterId || "",
+            sheetName: it.sheetName || `${it.subject} Practice`,
+            count: it.count || 0,
+            proofUrl: it.proofUrl || "",
+          });
+        });
+      });
+
+      histBody.innerHTML = flatRows.length
+        ? flatRows
+            .map(
+              (r, idx) => `
+            <tr>
+              <td><b>${dayShort(r.date)}</b></td>
+              <td><span class="sq-subj-tag">${escapeHtml(r.subject)}</span></td>
+              <td>${escapeHtml(r.sheetName)}</td>
+              <td><b class="mono">${r.count} Qs</b></td>
+              <td>${
+                r.proofUrl
+                  ? `<a href="${escapeHtml(r.proofUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="padding:4px 10px;font-size:12px;"><i class="fa-solid fa-arrow-up-right-from-square"></i> View</a>`
+                  : "—"
+              }</td>
+              <td><button type="button" class="btn btn-secondary" data-sq-del="${idx}" style="padding:4px 10px;font-size:12px;color:#B91C1C;">Delete</button></td>
+            </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="6" class="muted" style="text-align:center; padding:18px;">No solved question submissions yet. Pick a chapter above to submit!</td></tr>`;
+
+      $$("[data-sq-del]", histBody).forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const r = flatRows[Number(btn.dataset.sqDel)];
+          if (!r) return;
+          if (!confirm(`Delete ${r.subject} — ${r.sheetName} (${r.count} Qs)?`)) return;
+          btn.disabled = true;
+          try {
+            const res = await api.deleteSolvedQuestions(state.student.studentId, {
+              date: r.date,
+              subject: r.subject,
+              chapterId: r.chapterId || undefined,
+            });
+            state.solvedQuestions = (res && res.summary) || (await api.getSolvedQuestions(state.student.studentId));
+            renderSolvedQuestions();
+          } catch (err) {
+            alert(err.message || "Delete failed.");
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+  }
 
 })();

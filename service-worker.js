@@ -43,9 +43,9 @@ if (messaging) {
 }
 
 // ---------- PWA cache ----------
-const CACHE_VERSION = "2.8.7"; // Smart Targets day strip restored (smart-targets-web.js)
+const CACHE_VERSION = "2.9.2"; // Include midnight.css in Cloud Run image + polished Live Quiz & Solved Questions cards
 const CACHE_NAME = `upm-static-${CACHE_VERSION}`;
-const STATIC_FILES = ["/", "/style.css", "/manifest.json", "/learning-data.js", "/live-bank-loader.js", "/mcq-cloud-sync.js", "/learning-tools.js", "/icon/icon-192.png", "/icon/icon-512.png"];
+const STATIC_FILES = ["/", "/style.css", "/midnight.css", "/manifest.json", "/learning-data.js", "/live-bank-loader.js", "/mcq-cloud-sync.js", "/learning-tools.js", "/icon/icon-192.png", "/icon/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   console.log("[SW] install", CACHE_VERSION);

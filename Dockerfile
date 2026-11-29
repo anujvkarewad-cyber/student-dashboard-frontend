@@ -16,7 +16,7 @@ COPY api ./api
 COPY lib ./lib
 
 # Static PWA
-COPY index.html manifest.json style.css ./
+COPY index.html manifest.json style.css midnight.css ./
 COPY api.js app.js firebase-init.js firebase-messaging-sw.js learning-data.js \
      learning-tools.js live-bank-loader.js mcq-cloud-sync.js mcq-progress-share.js \
      mentor-host.js service-worker.js web-tests.js smart-targets-web.js app-extras.js ./

@@ -26,7 +26,7 @@ type LocalDraft = { date: string; hours: string; planned: Planned; reason: strin
   tomorrowTarget: string; mentorSupport: string; proof: PickedProof | null };
 const ownDrafts = new Map<string, LocalDraft>();
 
-const subjectsList = ['Accounts', 'Law', 'Taxation', 'Costing', 'Audit', 'FM', 'SM', 'Revision', 'Mock Test', 'Question Bank Practice'];
+const subjectsList = ['Accounts', 'Law', 'DT', 'GST', 'Costing', 'Audit', 'FM', 'SM', 'Revision', 'Mock Test', 'Question Bank Practice'];
 const reasons = ['Health Issue', 'Family Function', 'Office / Job', 'College', 'Travelling', 'Power / Internet Issue', 'Personal Work', 'Low Motivation', 'Other'];
 const supportOptions = ['No', 'Subject Doubt', 'Time Management', 'Motivation', 'Study Planning', 'Personal Discussion'];
 // Cloud Run accepts the original binary and enforces the same limit/type list.
