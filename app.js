@@ -974,6 +974,9 @@ const LIVE_QUIZ_ENABLED = false;
 
     function render() {
       if (state.phase === 3) {
+          // Evaluated view keeps Question Paper / Answer Sheet / Marking Scheme
+          // reachable for review (mobile parity). Evaluation only happens after
+          // the answer-sheet upload, so nothing here is visible pre-upload.
           player.innerHTML = `
             <div class="card" style="padding: 25px; text-align: center; border-top: 4px solid #10b981; background: #f0fdf4;">
               <h2 style="color: #166534; margin-bottom:10px;">✅ Test Evaluated</h2>
@@ -981,8 +984,28 @@ const LIVE_QUIZ_ENABLED = false;
               <div style="font-size: 20px; margin-bottom: 10px;">Marks: <b style="color: #047857;">${test.lastScore} / ${maxMarks || test.lastTotal || "?"}</b></div>
               ${mentorRemarkHtml}
               <p class="muted">Your mentor has received your answer sheet and self-evaluation.</p>
+              <div style="margin-top:15px; display:flex; flex-wrap:wrap; gap:8px; justify-content:center;">
+                ${meta.paperUrl ? `<button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(meta.paperUrl)}' data-label='Question Paper' style="background:#3b82f6; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">📄 Open Question Paper</button>` : ""}
+                ${meta.answerSheetUrl ? `<button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(meta.answerSheetUrl)}' data-label='Answer Sheet' style="background:#10b981; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">📝 Open Answer Sheet</button>` : meta.answerSheetText ? `<div class="test-answer-text" style="flex:1 1 100%; text-align:left;">${escapeHtml(meta.answerSheetText).replace(/\n/g, '<br>')}</div>` : ""}
+                ${meta.markingSchemeUrl ? `<button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(meta.markingSchemeUrl)}' data-label='Marking Scheme' style="background:#6366f1; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">📊 Open Marking Scheme</button>` : meta.markingScheme ? `<div class="test-answer-text" style="flex:1 1 100%; text-align:left;">${escapeHtml(meta.markingScheme).replace(/\n/g, '<br>')}</div>` : ""}
+              </div>
             </div>
           `;
+          // Setup Viewer Button
+          player.querySelectorAll('.test-viewer-btn').forEach(btn => {
+             btn.onclick = () => {
+                 let url = btn.getAttribute('data-url');
+                 let label = btn.getAttribute('data-label');
+                 let preview;
+                 try { preview = testDocumentPreviewUrl(url); }
+                 catch (_) { window.alert("This document link is invalid. Please ask your mentor to check the attachment."); return; }
+                 if (typeof openNoteViewer === "function") {
+                     openNoteViewer({ title: label, previewUrl: preview, viewUrl: url, fileId: "" });
+                 } else {
+                     window.open(url, '_blank');
+                 }
+             };
+          });
           return;
       }
 
@@ -996,6 +1019,9 @@ const LIVE_QUIZ_ENABLED = false;
                 <div style="font-weight:bold; margin-bottom:8px; font-size:16px;">Step 3: Self-Evaluation</div>
                 <p class="muted" style="margin-bottom:12px; font-size:13px;">Open the answer sheet below, check your uploaded answers, and enter your marks.</p>
                 ${meta.answerSheetUrl ? `<button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(meta.answerSheetUrl)}' data-label='Answer Sheet' style="background:#10b981; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">📝 Open Answer Sheet</button>` : meta.answerSheetText ? `<div class="test-answer-text">${escapeHtml(meta.answerSheetText).replace(/\n/g, '<br>')}</div>` : `<span class="muted" style="color:red;">Mentor has not provided an answer sheet.</span>`}
+                <div style="margin-top:10px;">
+                  ${meta.markingSchemeUrl ? `<button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(meta.markingSchemeUrl)}' data-label='Marking Scheme' style="background:#6366f1; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">📊 Open Marking Scheme</button>` : meta.markingScheme ? `<div class="test-answer-text">${escapeHtml(meta.markingScheme).replace(/\n/g, '<br>')}</div>` : `<span class="muted" style="color:red;">Mentor has not provided a marking scheme.</span>`}
+                </div>
               </div>
 
               <div style="border: 1px solid #e2e8f0; padding: 15px; border-radius: 8px;">
