@@ -899,6 +899,9 @@ const LIVE_QUIZ_ENABLED = false;
         const bits = [];
         if (test.status === "upcoming") bits.push("coming soon");
         if (test.status === "closed") bits.push("closed");
+        // Uploaded answer-sheet status from the backend contract (list refresh
+        // hoti hai — local state par depend nahi).
+        if (test.answerSheetUploaded && test.lastScore == null) bits.push("uploaded");
         if (test.attempted && test.lastScore != null) bits.push(test.lastScore + "/" + test.lastTotal);
         const label = test.title + (bits.length ? " · " + bits.join(" · ") : "");
         return "<div class='student-test-item' style='margin:0 0 10px;'>"
@@ -960,112 +963,284 @@ const LIVE_QUIZ_ENABLED = false;
   // Paper test: answer sheet + marking scheme dikhao, phir student apne marks
   // (self-evaluation) bharke submit kare. Marks server par jaate hain aur mentor
   // dashboard (Tests → Submissions) me turant dikhte hain.
+  //
+  // Upload status aur marks submission ALAG states hain, dono server se aate
+  // hain (answerSheetUploaded / uploadedAnswerUrl / *Allowed flags):
+  //  - answerSheetUploaded -> "Uploaded" status + "View uploaded sheet" action;
+  //    upload form dobara primary action nahi banta — sirf mentor ke reopen
+  //    (answerUploadAllowed === true) par ek secondary re-upload milta hai.
+  //  - marksSubmissionAllowed -> marks/remarks form tab bhi milta hai jab sheet
+  //    pehle upload ho chuki ho; selfMarksSubmitted/selfMarks se resume/edit
+  //    state milta hai.
+  // uploadedAnswerUrl (student ka upload) aur answerSheetUrl (mentor ki answer
+  // key) kabhi mix nahi hote. Dono screens par open/re-enter hoti hi server se
+  // refresh hota hai — sirf in-memory state par depend nahi.
   function startPaperTest(test, data, player) {
-    const meta = (data && data.test) || {};
+    let meta = (data && data.test) || {};
     const maxMarks = Number(meta.maxMarks || test.maxMarks || 0);
     const mentorRemarkHtml = renderMentorRemark(meta.mentorRemark || test.mentorRemark);
     const escapeHtml = (unsafe) => String(unsafe).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
 
+    // Student's own uploaded sheet — NEVER the mentor's answer key.
+    const uploadedUrl = String((meta && meta.uploadedAnswerUrl) || test.uploadedAnswerUrl || "") || null;
+    const uploadedNow = !!uploadedUrl || meta.answerSheetUploaded === true || test.answerSheetUploaded === true;
+
     let state = {
-      answerUrl: null,
+      answerUrl: uploadedUrl,
       isUploading: false,
-      phase: test.lastScore != null ? 3 : (test.attempted ? 1 : 1)
+      // Re-opening an uploaded test resumes at the upload/marks state; it must
+      // never fall back to the upload form as the primary action (was: ? 1 : 1).
+      phase: test.lastScore != null ? 3 : (uploadedNow ? 2 : 1),
+      selfMarks: typeof meta.selfMarks === "number" ? meta.selfMarks : null,
+      selfRemarks: String(meta.selfRemarks || ""),
+      selfSubmitted: meta.selfMarksSubmitted === true || typeof meta.selfMarks === "number",
     };
+
+    const answerUploadedNow = () =>
+      !!state.answerUrl || meta.answerSheetUploaded === true || test.answerSheetUploaded === true;
+    // Upload re-opens only on an explicit answerUploadAllowed (late reopen);
+    // with nothing uploaded yet the backend default keeps uploads open.
+    const uploadAllowed = () =>
+      answerUploadedNow() ? meta.answerUploadAllowed === true : meta.answerUploadAllowed !== false;
+    // Marks form: explicit permission always wins; backend silent -> legacy
+    // unlock (uploaded / self-submitted).
+    const marksAllowed = () =>
+      meta.marksSubmissionAllowed !== false &&
+      (meta.marksSubmissionAllowed === true || answerUploadedNow() || state.selfSubmitted);
+
+    const uploadedMetaLine = () => {
+      const bits = [];
+      if (meta.uploadedAnswerFilename) bits.push(String(meta.uploadedAnswerFilename));
+      if (meta.answerUploadedAt) {
+        const at = new Date(meta.answerUploadedAt);
+        if (!isNaN(at)) bits.push(at.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }));
+      }
+      if (meta.submissionStatus) bits.push("status: " + meta.submissionStatus);
+      return bits.join(" · ");
+    };
+
+    const uploadProgressHtml = (id) => `
+            <div id="${id}" style="margin-top:12px; display:none;">
+              <div style="height:12px; background:#e2e8f0; border-radius:999px; overflow:hidden;">
+                <div class="upload-progress-fill" style="height:100%; width:0%; background:#3b82f6; border-radius:999px; transition:width .2s linear;"></div>
+              </div>
+              <div class="upload-progress-text" style="margin-top:8px; color:#3b82f6; font-weight:bold; font-size:14px; text-align:center;">Starting upload…</div>
+              <div style="margin-top:4px; color:#64748b; font-size:11px; text-align:center;">Large PDFs can take 30–120s on mobile data — keep this screen open.</div>
+            </div>`;
+
+    // Shared by phase 1 (fresh upload) and phase 2 (mentor-reopened replace).
+    function wireUpload({ fileSel, btnSel, progSel, errSel }) {
+      const btn = player.querySelector(btnSel);
+      if (!btn) return;
+      btn.onclick = () => {
+        const fileInput = player.querySelector(fileSel);
+        const file = fileInput && fileInput.files[0];
+        const errDiv = player.querySelector(errSel);
+        const progDiv = player.querySelector(progSel);
+
+        if (!file) { errDiv.textContent = "Please select a file to upload."; return; }
+        if (file.size > 10485760) { errDiv.textContent = "File is too large! Maximum allowed size is 10 MB."; return; }
+
+        errDiv.textContent = "";
+        btn.style.display = "none";
+        progDiv.style.display = "block";
+
+        const uploadCurrent = privateFence();
+        // NB: inside startPaperTest, `state` is the LOCAL paper-test object
+        // ({ answerUrl, isUploading, phase }), never the app state. Guard with
+        // the stored session credential + fence instead.
+        // Uploads ride the same-origin /api/answer-upload relay (session
+        // verified server-side, relayed to the Drive writer): browsers can no
+        // longer be blocked by network/extension rules on Google endpoints,
+        // and the wire carries raw bytes (~30% lighter than base64).
+        if (!localStorage.getItem('ump_student') || !uploadCurrent()) { btn.style.display = "block"; progDiv.style.display = "none"; errDiv.textContent = "Your session expired. Please log in again."; return; }
+        startAnswerUpload({
+          file, btn, progDiv, errDiv, uploadCurrent,
+          onDone: (url) => {
+            if (!uploadCurrent()) return;
+            state.answerUrl = url;
+            state.phase = 2;
+            render();
+            // Server refresh — stored upload status/permissions are authoritative
+            // (filename, answerUploadedAt, late-reopen flags).
+            try {
+              window.UMP_TEST_CHANNEL.paper(test.id).then((fresh) => {
+                if (fresh && fresh.test) { meta = fresh.test; render(); }
+              }).catch(() => {});
+            } catch (_) { /* keep locally confirmed state */ }
+          },
+        });
+      };
+    }
+
+    function wireViewerButtons() {
+      player.querySelectorAll('.test-viewer-btn').forEach(btn => {
+        btn.onclick = () => {
+          const url = btn.getAttribute('data-url');
+          const label = btn.getAttribute('data-label');
+          let preview;
+          try { preview = testDocumentPreviewUrl(url); }
+          catch (_) { window.alert("This document link is invalid. Please ask your mentor to check the attachment."); return; }
+          if (typeof openNoteViewer === "function") {
+            openNoteViewer({ title: label, previewUrl: preview, viewUrl: url, fileId: "" });
+          } else {
+            window.open(url, '_blank');
+          }
+        };
+      });
+    }
+
+    // Marks & mistakes block — used by phase 1 (explicit early permission)
+    // and phase 2 (after upload). Prefills selfMarks/selfRemarks for resume/edit.
+    function marksSectionHtml() {
+      const prefillMarks = state.selfMarks != null ? String(state.selfMarks) : "";
+      const prefillRemarks = escapeHtml(state.selfRemarks || "");
+      const submitLabel = state.selfSubmitted ? "✏️ Update Final Evaluation" : "✅ Submit Final Evaluation";
+      const banner = state.selfSubmitted
+        ? `<p style="background:#f0fdf4; border:1px solid #10b981; color:#166534; padding:8px 12px; border-radius:6px; font-size:13px; margin-bottom:12px;">✅ Self-evaluation submitted — you can update it until your mentor evaluates the test.</p>`
+        : "";
+      return `
+          <div style="border: 1px solid #e2e8f0; padding: 15px; border-radius: 8px;">
+            <div style="font-weight:bold; margin-bottom:15px; font-size:16px;">${state.selfSubmitted ? "Update Marks & Mistakes" : "Submit Marks & Mistakes"}</div>
+            ${banner}
+            <div style="margin-bottom:15px;">
+              <label style="display:block; font-weight:bold; margin-bottom:5px; font-size:14px;">How many marks did you score? (out of ${maxMarks || '?'}):</label>
+              <input type="number" id="eval-marks" class="input" placeholder="e.g. 45" value="${escapeHtml(prefillMarks)}" style="width:100%; padding:10px; border:1px solid #cbd5e1; border-radius:5px;" />
+            </div>
+
+            <div style="margin-bottom:15px;">
+              <label style="display:block; font-weight:bold; margin-bottom:5px; font-size:14px;">What mistakes did you make? (Self-Analysis):</label>
+              <textarea id="eval-remarks" class="input" placeholder="e.g. Silly mistake in Q3, forgot formula in Q5" rows="3" style="width:100%; padding:10px; border:1px solid #cbd5e1; border-radius:5px;">${prefillRemarks}</textarea>
+            </div>
+
+            <button id="submit-evaluation-btn" class="btn-primary" style="width:100%; padding:12px; font-size:16px;">${submitLabel}</button>
+            <div id="eval-err" style="color:red; margin-top:10px; text-align:center; font-size:14px;"></div>
+          </div>`;
+    }
+
+    function wireMarksSection() {
+      const submitBtn = player.querySelector("#submit-evaluation-btn");
+      if (!submitBtn) return;
+      submitBtn.onclick = () => {
+        const marks = player.querySelector("#eval-marks").value;
+        const remarks = player.querySelector("#eval-remarks").value;
+        const errDiv = player.querySelector("#eval-err");
+
+        if (!marks) { errDiv.textContent = "Please enter your marks first."; return; }
+        if (maxMarks && Number(marks) > maxMarks) { errDiv.textContent = "Marks cannot be greater than " + maxMarks; return; }
+        if (!remarks) { errDiv.textContent = "Please write a brief analysis of your mistakes."; return; }
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Submitting to Mentor... Please wait";
+
+        // answerUrl optional — backend saved upload se link le sakta hai.
+        window.UMP_TEST_CHANNEL.submitMarks(test.testId || test.id, marks, remarks, state.answerUrl)
+          .then(res => {
+            test.attempted = true;
+            // Self-marks = SUBMITTED (editable while allowed), not an instant
+            // "evaluated" — the mentor's score arrives separately.
+            state.selfSubmitted = true;
+            state.selfMarks = Number(marks);
+            state.selfRemarks = String(remarks || "");
+            render();
+            setTimeout(() => { window.UMP_TEST_CHANNEL.load().then(renderTests).catch(() => {}); }, 1500);
+            // Server refresh for the authoritative submission state.
+            try {
+              window.UMP_TEST_CHANNEL.paper(test.id).then((fresh) => {
+                if (fresh && fresh.test) { meta = fresh.test; render(); }
+              }).catch(() => {});
+            } catch (_) { /* keep locally confirmed state */ }
+          })
+          .catch(err => {
+            submitBtn.disabled = false;
+            submitBtn.textContent = state.selfSubmitted ? "✏️ Update Final Evaluation" : "✅ Submit Final Evaluation";
+            errDiv.textContent = err.message || "Failed to submit. Try again.";
+          });
+      };
+    }
 
     function render() {
       if (state.phase === 3) {
           player.innerHTML = `
             <div class="card" style="padding: 25px; text-align: center; border-top: 4px solid #10b981; background: #f0fdf4;">
               <h2 style="color: #166534; margin-bottom:10px;">✅ Test Evaluated</h2>
-              <h3 style="margin-bottom:10px;">${escapeHtml(meta.title || test.title)}</h3>
+              <h3 style="margin-bottom:5px;">${escapeHtml(meta.title || test.title)}</h3>
               <div style="font-size: 20px; margin-bottom: 10px;">Marks: <b style="color: #047857;">${test.lastScore} / ${maxMarks || test.lastTotal || "?"}</b></div>
               ${mentorRemarkHtml}
               <p class="muted">Your mentor has received your answer sheet and self-evaluation.</p>
+              ${state.answerUrl ? `<div style="margin-top:10px;"><button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(state.answerUrl)}' data-label='Your Uploaded Sheet' style="background:#10b981; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">👁 View uploaded sheet</button></div>` : ""}
             </div>
           `;
+          wireViewerButtons();
           return;
       }
 
       if (state.phase === 2) {
+          const uploadedLine = uploadedMetaLine();
+          const reuploadBlock = uploadAllowed() ? `
+            <div style="border: 1px dashed #cbd5e1; padding: 15px; border-radius: 8px; margin-top: 15px;">
+              <div style="font-weight:bold; margin-bottom:8px; font-size:14px;">⬆️ Mentor reopened uploads</div>
+              <p class="muted" style="margin-bottom:12px; font-size:13px;">You can replace your answer sheet with a corrected version.</p>
+              <input type="file" id="answer-file-again" accept="image/*,application/pdf" style="display:block; width:100%; margin-bottom:15px; padding:10px; border:1px solid #e2e8f0; border-radius:5px; background:white;" />
+              <button id="upload-btn-again" class="btn-primary" style="width:100%; padding:12px; font-size:16px;">📤 Upload Again</button>
+              ${uploadProgressHtml("upload-progress-again")}
+              <div id="upload-err-again" style="margin-top:10px; color:red; text-align:center; font-size:14px;"></div>
+            </div>` : "";
+          const marksBlock = marksAllowed()
+            ? `<div style="margin-top: 20px;">
+                <div style="font-weight:bold; margin-bottom:8px; font-size:16px;">Self-Evaluation</div>
+                <p class="muted" style="margin-bottom:12px; font-size:13px;">Check your uploaded sheet with the answer key above, then enter your marks. Your mentor will see your self-evaluated marks.</p>
+                ${marksSectionHtml()}
+              </div>`
+            : (answerUploadedNow()
+              ? `<p class="muted" style="margin-top:16px;">Marks submission is closed for this test right now. Your mentor can reopen it later.</p>`
+              : `<p class="muted" style="margin-top:16px;">After you upload the answer sheet, the answer key, marking scheme and marks submission open up.</p>`);
+
           player.innerHTML = `
             <div class="card" style="padding:20px; border-top: 4px solid #3b82f6;">
               <h3 style="margin-bottom:5px;">${escapeHtml(meta.title || test.title)}</h3>
               <p style="color:#2563eb; font-weight:bold; margin-bottom:15px;">✅ Answer Uploaded Successfully!</p>
               ${mentorRemarkHtml}
               <div style="background: #f1f5f9; padding: 15px; border-radius: 8px; margin-bottom: 20px;">
-                <div style="font-weight:bold; margin-bottom:8px; font-size:16px;">Step 3: Self-Evaluation</div>
-                <p class="muted" style="margin-bottom:12px; font-size:13px;">Open the answer sheet below, check your uploaded answers, and enter your marks.</p>
-                ${meta.answerSheetUrl ? `<button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(meta.answerSheetUrl)}' data-label='Answer Sheet' style="background:#10b981; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">📝 Open Answer Sheet</button>` : meta.answerSheetText ? `<div class="test-answer-text">${escapeHtml(meta.answerSheetText).replace(/\n/g, '<br>')}</div>` : `<span class="muted" style="color:red;">Mentor has not provided an answer sheet.</span>`}
+                <div style="font-weight:bold; margin-bottom:8px; font-size:16px;">Your uploaded answer sheet</div>
+                ${uploadedLine ? `<p class="muted" style="margin-bottom:10px; font-size:13px;">${escapeHtml(uploadedLine)}</p>` : ""}
+                ${state.answerUrl
+                  ? `<button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(state.answerUrl)}' data-label='Your Uploaded Sheet' style="background:#10b981; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">👁 View uploaded sheet</button>`
+                  : `<span class="muted">Your sheet is saved on the server — reopen this test if its link does not appear yet.</span>`}
+                <div style="font-weight:bold; margin: 15px 0 8px; font-size:14px;">Mentor's answer key</div>
+                ${meta.answerSheetUrl ? `<button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(meta.answerSheetUrl)}' data-label='Answer Key' style="background:#3b82f6; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">🔑 Open Answer Key</button>` : meta.answerSheetText ? `<div class="test-answer-text">${escapeHtml(meta.answerSheetText).replace(/\n/g, '<br>')}</div>` : `<span class="muted" style="color:red;">Mentor has not provided an answer key.</span>`}
               </div>
 
-              <div style="border: 1px solid #e2e8f0; padding: 15px; border-radius: 8px;">
-                <div style="font-weight:bold; margin-bottom:15px; font-size:16px;">Step 4: Submit Marks & Mistakes</div>
-                
-                <div style="margin-bottom:15px;">
-                  <label style="display:block; font-weight:bold; margin-bottom:5px; font-size:14px;">How many marks did you score? (out of ${maxMarks || '?'}):</label>
-                  <input type="number" id="eval-marks" class="input" placeholder="e.g. 45" style="width:100%; padding:10px; border:1px solid #cbd5e1; border-radius:5px;" />
-                </div>
-                
-                <div style="margin-bottom:15px;">
-                  <label style="display:block; font-weight:bold; margin-bottom:5px; font-size:14px;">What mistakes did you make? (Self-Analysis):</label>
-                  <textarea id="eval-remarks" class="input" placeholder="e.g. Silly mistake in Q3, forgot formula in Q5" rows="3" style="width:100%; padding:10px; border:1px solid #cbd5e1; border-radius:5px;"></textarea>
-                </div>
-
-                <button id="submit-evaluation-btn" class="btn-primary" style="width:100%; padding:12px; font-size:16px;">✅ Submit Final Evaluation</button>
-                <div id="eval-err" style="color:red; margin-top:10px; text-align:center; font-size:14px;"></div>
-              </div>
+              ${reuploadBlock}
+              ${marksBlock}
             </div>
           `;
-
-          // Setup Viewer Button
-          player.querySelectorAll('.test-viewer-btn').forEach(btn => {
-             btn.onclick = () => {
-                 let url = btn.getAttribute('data-url');
-                 let label = btn.getAttribute('data-label');
-                 let preview;
-                 try { preview = testDocumentPreviewUrl(url); }
-                 catch (_) { window.alert("This document link is invalid. Please ask your mentor to check the attachment."); return; }
-                 if (typeof openNoteViewer === "function") {
-                     openNoteViewer({ title: label, previewUrl: preview, viewUrl: url, fileId: "" });
-                 } else {
-                     window.open(url, '_blank');
-                 }
-             };
-          });
-
-          // Submit logic
-          player.querySelector("#submit-evaluation-btn").onclick = () => {
-              const marks = player.querySelector("#eval-marks").value;
-              const remarks = player.querySelector("#eval-remarks").value;
-              const errDiv = player.querySelector("#eval-err");
-              
-              if (!marks) { errDiv.textContent = "Please enter your marks first."; return; }
-              if (maxMarks && Number(marks) > maxMarks) { errDiv.textContent = "Marks cannot be greater than " + maxMarks; return; }
-              if (!remarks) { errDiv.textContent = "Please write a brief analysis of your mistakes."; return; }
-
-              const btn = player.querySelector("#submit-evaluation-btn");
-              btn.disabled = true;
-              btn.textContent = "Submitting to Mentor... Please wait";
-
-              window.UMP_TEST_CHANNEL.submitMarks(test.testId || test.id, marks, remarks, state.answerUrl)
-                .then(res => {
-                    test.attempted = true;
-                    test.lastScore = res.score;
-                    test.lastTotal = res.total;
-                    state.phase = 3;
-                    render();
-                    setTimeout(() => { window.UMP_TEST_CHANNEL.load().then(renderTests).catch(()=>{}); }, 1500);
-                })
-                .catch(err => {
-                    btn.disabled = false;
-                    btn.textContent = "✅ Submit Final Evaluation";
-                    errDiv.textContent = err.message || "Failed to submit. Try again.";
-                });
-          };
+          wireViewerButtons();
+          if (uploadAllowed()) wireUpload({ fileSel: "#answer-file-again", btnSel: "#upload-btn-again", progSel: "#upload-progress-again", errSel: "#upload-err-again" });
+          wireMarksSection();
           return;
       }
 
-      // Phase 1: Show QP and Ask for Upload
+      // Phase 1: QP + upload (unless closed) + marks (only on explicit permission)
+      const uploadBlock = uploadAllowed() ? `
+          <div style="border: 2px dashed #cbd5e1; padding: 15px; border-radius: 8px;">
+            <div style="font-weight:bold; margin-bottom:8px; font-size:16px;">Step 2: Upload Answer Sheet</div>
+            <p class="muted" style="margin-bottom:12px; font-size:13px;">Upload your solved answer sheet (PDF or Image, max 10MB) to unlock the Marking Scheme.</p>
+
+            <input type="file" id="answer-file" accept="image/*,application/pdf" style="display:block; width:100%; margin-bottom:15px; padding:10px; border:1px solid #e2e8f0; border-radius:5px; background:white;" />
+
+            <button id="upload-btn" class="btn-primary" style="width:100%; padding:12px; font-size:16px;">📤 Upload Answer Sheet</button>
+            ${uploadProgressHtml("upload-progress")}
+            <div id="upload-err" style="margin-top:10px; color:red; text-align:center; font-size:14px;"></div>
+          </div>` : `
+          <div style="border: 2px dashed #cbd5e1; padding: 15px; border-radius: 8px;">
+            <div style="font-weight:bold; margin-bottom:8px; font-size:16px;">Step 2: Upload Answer Sheet</div>
+            <p class="muted" style="color:#b91c1c;">Uploads are closed for this test. Ask your mentor if you need to upload your answer sheet.</p>
+          </div>`;
+      const lowerBlock = marksAllowed()
+        ? `<div style="margin-top:20px;">${marksSectionHtml()}</div>`
+        : `<p class="muted" style="margin-top:16px;">After you upload the answer sheet, the answer key, marking scheme and marks submission open up.</p>`;
+
       player.innerHTML = `
         <div class="card" style="padding:20px; border-top: 4px solid #3b82f6;">
           <div style="margin-bottom:20px;">
@@ -1080,67 +1255,13 @@ const LIVE_QUIZ_ENABLED = false;
             ${meta.paperUrl ? `<button class='btn-primary sm test-viewer-btn' data-url='${escapeHtml(meta.paperUrl)}' data-label='Question Paper' style="background:#3b82f6; color:white; border:none; padding:8px 16px; border-radius:5px; cursor:pointer;">📄 Open Question Paper</button>` : `<span class="muted" style="color:red;">No paper attached.</span>`}
           </div>
 
-          <div style="border: 2px dashed #cbd5e1; padding: 15px; border-radius: 8px;">
-            <div style="font-weight:bold; margin-bottom:8px; font-size:16px;">Step 2: Upload Answer Sheet</div>
-            <p class="muted" style="margin-bottom:12px; font-size:13px;">Upload your solved answer sheet (PDF or Image, max 10MB) to unlock the Marking Scheme.</p>
-            
-            <input type="file" id="answer-file" accept="image/*,application/pdf" style="display:block; width:100%; margin-bottom:15px; padding:10px; border:1px solid #e2e8f0; border-radius:5px; background:white;" />
-            
-            <button id="upload-btn" class="btn-primary" style="width:100%; padding:12px; font-size:16px;">📤 Upload Answer Sheet</button>
-            <div id="upload-progress" style="margin-top:12px; display:none;">
-              <div style="height:12px; background:#e2e8f0; border-radius:999px; overflow:hidden;">
-                <div class="upload-progress-fill" style="height:100%; width:0%; background:#3b82f6; border-radius:999px; transition:width .2s linear;"></div>
-              </div>
-              <div class="upload-progress-text" style="margin-top:8px; color:#3b82f6; font-weight:bold; font-size:14px; text-align:center;">Starting upload…</div>
-              <div style="margin-top:4px; color:#64748b; font-size:11px; text-align:center;">Large PDFs can take 30–120s on mobile data — keep this screen open.</div>
-            </div>
-            <div id="upload-err" style="margin-top:10px; color:red; text-align:center; font-size:14px;"></div>
-          </div>
+          ${uploadBlock}
+          ${lowerBlock}
         </div>
       `;
-
-      // Setup Viewer Button
-      player.querySelectorAll('.test-viewer-btn').forEach(btn => {
-         btn.onclick = () => {
-             let url = btn.getAttribute('data-url');
-             let label = btn.getAttribute('data-label');
-             let preview;
-                 try { preview = testDocumentPreviewUrl(url); }
-                 catch (_) { window.alert("This document link is invalid. Please ask your mentor to check the attachment."); return; }
-             if (typeof openNoteViewer === "function") {
-                 openNoteViewer({ title: label, previewUrl: preview, viewUrl: url, fileId: "" });
-             } else {
-                 window.open(url, '_blank');
-             }
-         };
-      });
-
-      // Upload Logic
-      player.querySelector("#upload-btn").onclick = () => {
-          const fileInput = player.querySelector("#answer-file");
-          const file = fileInput && fileInput.files[0];
-          const errDiv = player.querySelector("#upload-err");
-          const progDiv = player.querySelector("#upload-progress");
-          const btn = player.querySelector("#upload-btn");
-
-          if (!file) { errDiv.textContent = "Please select a file to upload."; return; }
-          if (file.size > 10485760) { errDiv.textContent = "File is too large! Maximum allowed size is 10 MB."; return; }
-
-          errDiv.textContent = "";
-          btn.style.display = "none";
-          progDiv.style.display = "block";
-          
-          const uploadCurrent = privateFence();
-          // NB: inside startPaperTest, `state` is the LOCAL paper-test object
-          // ({ answerUrl, isUploading, phase }), never the app state. Guard with
-          // the stored session credential + fence instead.
-          // Uploads ride the same-origin /api/answer-upload relay (session
-          // verified server-side, relayed to the Drive writer): browsers can no
-          // longer be blocked by network/extension rules on Google endpoints,
-          // and the wire carries raw bytes (~30% lighter than base64).
-          if (!localStorage.getItem('ump_student') || !uploadCurrent()) { btn.style.display = "block"; progDiv.style.display = "none"; errDiv.textContent = "Your session expired. Please log in again."; return; }
-          startAnswerUpload({ file, btn, progDiv, errDiv, uploadCurrent, onDone: (url) => { if (!uploadCurrent()) return; state.answerUrl = url; state.phase = 2; render(); } });
-      };
+      wireViewerButtons();
+      if (uploadAllowed()) wireUpload({ fileSel: "#answer-file", btnSel: "#upload-btn", progSel: "#upload-progress", errSel: "#upload-err" });
+      wireMarksSection();
     }
 
     render();
