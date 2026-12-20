@@ -109,9 +109,15 @@ test('submitMarks sends the uploaded link only when one exists (backend can use 
   assert.equal(withLink.body.answerUrl, 'https://drive.google.com/file/d/STUDENT-SHEET/view');
 });
 
-test('web test list shows the uploaded status bit for an unevaluated upload', () => {
+test('web test list shows upload/submission status and the late-upload window', () => {
   const app = read('app.js');
-  assert.match(app, /if \(test\.answerSheetUploaded && test\.lastScore == null\) bits\.push\("uploaded"\)/);
+  // Evaluated score first, then the backend's own submissionStatus, then the
+  // derived "uploaded" label — same precedence as the mobile statusOf.
+  assert.match(app, /else if \(test\.submissionStatus\) bits\.push\(prettyStatus\(test\.submissionStatus\)\);/);
+  assert.match(app, /else if \(test\.answerSheetUploaded\) bits\.push\("uploaded"\);/);
+  assert.match(app, /const prettyStatus = \(value\) => String\(value\)\.replace\(\/\[_-\]\+\/g, " "\)\.replace\(\/\^\.\/, \(c\) => c\.toUpperCase\(\)\);/);
+  // Mentor-reopened late window surfaces on the list before opening the test.
+  assert.match(app, /if \(test\.lateSubmissionAllowed && test\.lastScore == null\) bits\.push\("late upload open"\);/);
 });
 
 test('paper screen re-opens at the uploaded/marks state, never the upload form', () => {

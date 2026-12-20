@@ -55,6 +55,8 @@ export const TestsScreen = () => {
     }
     if (t.answerSheetUploaded) return { label: '📤 Uploaded', tone: colors.teal };
     if (t.attempted) return { label: '📤 Uploaded · self-eval pending', tone: colors.amber };
+    // Mentor-reopened late window — visible before the student opens the test.
+    if (t.lateSubmissionAllowed) return { label: '📄 Open · late upload open', tone: colors.primary };
     return { label: '📄 Open', tone: colors.primary };
   };
 

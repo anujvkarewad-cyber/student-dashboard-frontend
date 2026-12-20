@@ -178,6 +178,8 @@ test('test list screen surfaces the backend Uploaded status', () => {
   const source = fs.readFileSync(path.join(root, 'mobile/src/screens/TestsScreen.tsx'), 'utf8');
   assert.match(source, /if \(t\.answerSheetUploaded\) return \{ label: '📤 Uploaded'/);
   assert.match(source, /if \(t\.submissionStatus\)/);
+  // Mentor-reopened late window is visible on the list too.
+  assert.match(source, /if \(t\.lateSubmissionAllowed\) return \{ label: '📄 Open · late upload open'/);
   // Refresh from the server whenever the screen opens (no stale local list).
   assert.match(source, /const list = await listMentorTests\(\);/);
 });

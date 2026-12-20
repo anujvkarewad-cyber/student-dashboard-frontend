@@ -895,14 +895,19 @@ const LIVE_QUIZ_ENABLED = false;
         return;
       }
       // Status + last score dikhao taaki student ko pata rahe kya pending hai.
+      const prettyStatus = (value) => String(value).replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
       list.innerHTML = tests.map((test) => {
         const bits = [];
         if (test.status === "upcoming") bits.push("coming soon");
         if (test.status === "closed") bits.push("closed");
-        // Uploaded answer-sheet status from the backend contract (list refresh
-        // hoti hai — local state par depend nahi).
-        if (test.answerSheetUploaded && test.lastScore == null) bits.push("uploaded");
+        // Upload/submission status from the backend contract (list refresh
+        // hoti hai — local state par depend nahi). Backend's own submissionStatus
+        // wins over the derived "uploaded" label, mobile statusOf parity.
         if (test.attempted && test.lastScore != null) bits.push(test.lastScore + "/" + test.lastTotal);
+        else if (test.submissionStatus) bits.push(prettyStatus(test.submissionStatus));
+        else if (test.answerSheetUploaded) bits.push("uploaded");
+        // Mentor-reopened late window — visible before the student opens the test.
+        if (test.lateSubmissionAllowed && test.lastScore == null) bits.push("late upload open");
         const label = test.title + (bits.length ? " · " + bits.join(" · ") : "");
         return "<div class='student-test-item' style='margin:0 0 10px;'>"
           + "<button type='button' class='btn-primary sm' data-test='" + escapeHtml(test.id) + "' style='margin:0 8px 8px 0;'>" + escapeHtml(label) + "</button>"
