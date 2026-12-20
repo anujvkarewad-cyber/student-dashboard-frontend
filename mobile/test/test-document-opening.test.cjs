@@ -47,15 +47,23 @@ test('403 is not bypassed or treated as a valid attachment',async()=>{
  await assert.rejects(()=>service.fetchPdfBase64('https://example.test/private.pdf'),/403/);
 });
 test('both web test document buttons use preview normalization; text answer fallback escaped',()=>{
- assert.equal((webSource.match(/preview = testDocumentPreviewUrl\(url\)/g)||[]).length,2);
+ // Preview wiring is now shared (wireViewerButtons) and called after every
+ // paper-screen render instead of being duplicated per phase.
+ assert.equal((webSource.match(/preview = testDocumentPreviewUrl\(url\)/g)||[]).length,1);
+ assert.equal((webSource.match(/wireViewerButtons\(\);/g)||[]).length,3);
  assert(webSource.includes('escapeHtml(meta.answerSheetText)'));
 });
-test('native error/retry stays inside document modal; upload unlock policy unchanged',()=>{
+test('native error/retry stays inside document modal; upload unlock policy follows server flags',()=>{
  const source=fs.readFileSync(path.join(root,'mobile/src/screens/MentorTestScreen.tsx'),'utf8');
  assert(source.indexOf('accessibilityRole="alert"')>source.indexOf('<Modal visible={Boolean(viewer)'));
  assert(source.includes('key={`${viewer.url}:${viewerAttempt}`}'));
  assert(source.includes('setViewerAttempt(n => n + 1)'));
- assert(source.includes('const unlocked = Boolean(answerUrl) || Boolean(evaluated)'));
+ // Unlock policy: upload re-opens only on an explicit answerUploadAllowed
+ // (late reopen); marks keep a legacy fallback when the backend stays silent.
+ assert(source.includes('const uploadOpen = answerUploaded ? meta?.answerUploadAllowed === true : meta?.answerUploadAllowed !== false;'));
+ assert(source.includes('const marksOpen ='));
+ assert(source.includes('const docsOpen = answerUploaded || Boolean(selfSubmitted) || Boolean(evaluated) || meta?.marksSubmissionAllowed === true;'));
+ assert.equal(source.includes('const unlocked = Boolean(answerUrl) || Boolean(evaluated)'), false);
  assert(!source.includes('window.open(') || source.includes('// because the sandboxed preview iframe blocks window.open()'));
 });
 

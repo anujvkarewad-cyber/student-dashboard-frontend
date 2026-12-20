@@ -47,6 +47,13 @@ export const TestsScreen = () => {
 
   const statusOf = (t: MentorTest): { label: string; tone: string } => {
     if (t.attempted && t.lastScore != null) return { label: `✅ Evaluated · ${t.lastScore}/${t.lastTotal ?? t.maxMarks ?? '?'}`, tone: colors.teal };
+    // Backend's own submission state (uploaded / marks submitted / …) wins over
+    // the derived legacy labels whenever it is present.
+    if (t.submissionStatus) {
+      const pretty = t.submissionStatus.replace(/[_-]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
+      return { label: `📤 ${pretty}`, tone: colors.amber };
+    }
+    if (t.answerSheetUploaded) return { label: '📤 Uploaded', tone: colors.teal };
     if (t.attempted) return { label: '📤 Uploaded · self-eval pending', tone: colors.amber };
     return { label: '📄 Open', tone: colors.primary };
   };

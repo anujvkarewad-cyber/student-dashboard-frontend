@@ -33,6 +33,18 @@ export type MentorTest = {
   maxMarks: number | null;
   instructions: string;
   mentorRemark?: string;
+  // Backend upload/submission contract (POST /api/student-tests/list).
+  // `null` means the backend did not send the flag — callers keep legacy
+  // behaviour instead of guessing a permission either way.
+  answerSheetUploaded: boolean;
+  /** The STUDENT's own uploaded sheet. Never the mentor's answer key. */
+  uploadedAnswerUrl: string | null;
+  uploadedAnswerFilename: string | null;
+  answerUploadedAt: string | null;
+  answerUploadAllowed: boolean | null;
+  marksSubmissionAllowed: boolean | null;
+  lateSubmissionAllowed: boolean;
+  submissionStatus: string | null;
 };
 
 export type PaperMeta = {
@@ -44,6 +56,7 @@ export type PaperMeta = {
   maxMarks: number | null;
   durationMinutes: number | null;
   paperUrl: string | null;
+  /** Mentor's answer KEY (backend field `answerSheetUrl`). Not the student's upload. */
   answerSheetUrl: string | null;
   answerSheetText: string;
   markingSchemeUrl: string | null;
@@ -51,6 +64,20 @@ export type PaperMeta = {
   instructions: string;
   mentorRemark?: string;
   questions: McqQuestion[];
+  // Backend upload/submission contract (POST /api/student-tests/paper `test`).
+  // `null` = backend stayed silent on a permission; screens keep legacy unlock.
+  answerSheetUploaded: boolean;
+  /** The STUDENT's own uploaded sheet — distinct from `answerSheetUrl` (key). */
+  uploadedAnswerUrl: string | null;
+  uploadedAnswerFilename: string | null;
+  answerUploadedAt: string | null;
+  answerUploadAllowed: boolean | null;
+  marksSubmissionAllowed: boolean | null;
+  lateSubmissionAllowed: boolean;
+  submissionStatus: string | null;
+  selfMarksSubmitted: boolean;
+  selfMarks: number | null;
+  selfRemarks: string;
 };
 
 export type McqQuestion = {
@@ -66,6 +93,37 @@ async function creds(): Promise<{ studentId: string; password: string }> {
   const s = await getSavedSession();
   if (!s || !s.studentId || !s.password) throw new Error('Login required');
   return { studentId: s.studentId, password: s.password };
+}
+
+/** Trimmed non-empty string, or null when the backend omitted the field. */
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+/** Pass-through boolean, or null when the backend omitted the field (never coerce). */
+const flag = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null);
+
+/** Upload/submission fields shared by the list item and the paper `test` object. */
+function mapSubmissionFields(src: any): Pick<
+  MentorTest,
+  | 'answerSheetUploaded'
+  | 'uploadedAnswerUrl'
+  | 'uploadedAnswerFilename'
+  | 'answerUploadedAt'
+  | 'answerUploadAllowed'
+  | 'marksSubmissionAllowed'
+  | 'lateSubmissionAllowed'
+  | 'submissionStatus'
+> {
+  const uploadedAnswerUrl = str(src?.uploadedAnswerUrl);
+  return {
+    // A stored link is itself proof of the upload even if the flag is missing.
+    answerSheetUploaded: src?.answerSheetUploaded === true || uploadedAnswerUrl !== null,
+    uploadedAnswerUrl,
+    uploadedAnswerFilename: str(src?.uploadedAnswerFilename),
+    answerUploadedAt: str(src?.answerUploadedAt),
+    answerUploadAllowed: flag(src?.answerUploadAllowed),
+    marksSubmissionAllowed: flag(src?.marksSubmissionAllowed),
+    lateSubmissionAllowed: src?.lateSubmissionAllowed === true,
+    submissionStatus: str(src?.submissionStatus),
+  };
 }
 
 async function postJson(url: string, body: unknown, timeoutMs?: number): Promise<any> {
@@ -107,6 +165,7 @@ export async function listMentorTests(): Promise<MentorTest[]> {
     maxMarks: typeof t.maxMarks === 'number' ? t.maxMarks : null,
     instructions: t.instructions ? String(t.instructions) : '',
     mentorRemark: t.mentorRemark ? String(t.mentorRemark) : '',
+    ...mapSubmissionFields(t),
   }));
 }
 
@@ -158,6 +217,12 @@ export async function getPaperMeta(testId: string): Promise<PaperMeta> {
     markingSchemeText: meta.markingScheme ? String(meta.markingScheme) : '',
     instructions: meta.instructions ? String(meta.instructions) : '',
     mentorRemark: meta.mentorRemark ? String(meta.mentorRemark) : '',
+    ...mapSubmissionFields(meta),
+    // Resume state for the self-evaluation form: an explicit flag, or the
+    // presence of stored self marks, both mean "already submitted once".
+    selfMarksSubmitted: meta.selfMarksSubmitted === true || typeof meta.selfMarks === 'number',
+    selfMarks: typeof meta.selfMarks === 'number' && Number.isFinite(meta.selfMarks) ? meta.selfMarks : null,
+    selfRemarks: meta.selfRemarks ? String(meta.selfRemarks) : '',
     questions: Array.isArray(data?.questions)
       ? data.questions.map((q: any): McqQuestion => ({
           id: String(q.id || ''),
@@ -239,7 +304,8 @@ export async function submitSelfMarks(opts: {
   testId: string;
   selfMarks: number;
   remarks: string;
-  answerUrl: string;
+  /** Optional — the backend can resolve the link from the saved upload itself. */
+  answerUrl?: string;
 }): Promise<{ score?: number; total?: number; scorePct?: number; title?: string }> {
   const c = await creds();
   const res = await postJson(`${PYTHON_BACKEND}/api/student-tests/submit`, {
@@ -247,7 +313,9 @@ export async function submitSelfMarks(opts: {
     testId: opts.testId,
     selfMarks: opts.selfMarks,
     remarks: String(opts.remarks || '').slice(0, 500),
-    answerUrl: opts.answerUrl,
+    // Only attach a link we actually have; never send an empty string that
+    // could overwrite the server-side saved upload reference.
+    ...(opts.answerUrl && opts.answerUrl.trim() ? { answerUrl: opts.answerUrl } : {}),
   });
   if (res?.detail || res?.error) throw new Error(String(res.detail || res.error));
   // Sheet row for the mentor - fire and forget, never blocks the student (web parity).
@@ -265,7 +333,7 @@ export async function submitSelfMarks(opts: {
           scorePct: res?.scorePct,
           remarks: opts.remarks,
           selfMarks: true,
-          answerUrl: opts.answerUrl,
+          answerUrl: opts.answerUrl || '',
         },
       }),
     }).catch(() => undefined);

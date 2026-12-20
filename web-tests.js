@@ -37,6 +37,16 @@
       lastTotal: item.lastTotal,
       instructions: item.instructions || "",
       mentorRemark: String(item.mentorRemark || ""),
+      // Backend upload/submission contract (POST /api/student-tests/list).
+      // null = backend stayed silent — callers keep legacy behaviour.
+      answerSheetUploaded: item.answerSheetUploaded === true || !!item.uploadedAnswerUrl,
+      uploadedAnswerUrl: item.uploadedAnswerUrl || null, // STUDENT's own sheet, never the mentor's key
+      uploadedAnswerFilename: item.uploadedAnswerFilename || null,
+      answerUploadedAt: item.answerUploadedAt || null,
+      answerUploadAllowed: typeof item.answerUploadAllowed === "boolean" ? item.answerUploadAllowed : null,
+      marksSubmissionAllowed: typeof item.marksSubmissionAllowed === "boolean" ? item.marksSubmissionAllowed : null,
+      lateSubmissionAllowed: item.lateSubmissionAllowed === true,
+      submissionStatus: item.submissionStatus || null,
       questions: [],
     };
   }

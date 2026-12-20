@@ -72,8 +72,19 @@ const zoomScript = (value: number) => `
 /**
  * Mentor Test screen - simple two-action format (owner-approved):
  *   [ Open Question Paper ]  [ Upload Answer Sheet ]
- * No "Step 1/2/3" labels. After upload: answer sheet + marking scheme +
+ * No "Step 1/2/3" labels. After upload: answer key + marking scheme +
  * marks/mistakes submit appear. MCQ tests render questions directly.
+ *
+ * Upload status and marks submission are SEPARATE states, both refreshed from
+ * the server on open (answerSheetUploaded / uploadedAnswerUrl / *Allowed flags):
+ *  - answerSheetUploaded  -> "Uploaded" status + "View uploaded sheet" action;
+ *    the upload form never comes back as the primary action (only as an
+ *    explicit late re-upload when the mentor reopens with answerUploadAllowed).
+ *  - marksSubmissionAllowed -> the marks/remarks form stays available even
+ *    when the sheet was uploaded earlier; selfMarksSubmitted/selfMarks seed a
+ *    resume/edit state.
+ * The student's uploaded sheet (uploadedAnswerUrl) is NEVER shown as the
+ * mentor's answer key (answerSheetUrl).
  */
 export const MentorTestScreen = () => {
   const route = useRoute<RouteProp<RootStackParamList, 'MentorTest'>>();
@@ -87,7 +98,7 @@ export const MentorTestScreen = () => {
   const [viewerError, setViewerError] = useState('');
   const [viewerAttempt, setViewerAttempt] = useState(0);
 
-  const [answerUrl, setAnswerUrl] = useState('');
+  const [uploadedUrl, setUploadedUrl] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [uploadSeconds, setUploadSeconds] = useState(0);
@@ -95,6 +106,10 @@ export const MentorTestScreen = () => {
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const [evaluated, setEvaluated] = useState<{ score?: number; total?: number } | null>(null);
+  // Self-evaluation already sent to the mentor (selfMarksSubmitted/selfMarks
+  // from the server, or a successful submit in this session) — resume/edit state.
+  const [selfSubmitted, setSelfSubmitted] = useState<{ marks: number | null; remarks: string } | null>(null);
+  const [editingSelf, setEditingSelf] = useState(false);
   const [marksInput, setMarksInput] = useState('');
   const [remarks, setRemarks] = useState('');
   const [marksError, setMarksError] = useState('');
@@ -117,10 +132,12 @@ export const MentorTestScreen = () => {
 
   useEffect(() => {
     let alive = true;
-    // Never carry one test's unlocked/evaluated state into another test.
+    // Never carry one test's upload/marks state into another test.
     setLoading(true);
-    setAnswerUrl('');
+    setUploadedUrl('');
     setEvaluated(null);
+    setSelfSubmitted(null);
+    setEditingSelf(false);
     setViewer(null);
     setTextDoc(null);
     setMarksInput('');
@@ -132,6 +149,14 @@ export const MentorTestScreen = () => {
         if (!alive) return;
         setMeta(m);
         setEvaluated(m.previousEvaluation || null);
+        // Server-side upload status — reopening the screen must not offer the
+        // upload form again when the sheet is already stored.
+        setUploadedUrl(m.uploadedAnswerUrl || '');
+        if (m.selfMarksSubmitted && !m.previousEvaluation) {
+          setSelfSubmitted({ marks: m.selfMarks, remarks: m.selfRemarks });
+        }
+        if (m.selfMarks != null) setMarksInput(String(m.selfMarks));
+        if (m.selfRemarks) setRemarks(m.selfRemarks);
         setError(m.previousEvaluationUnavailable ? 'Previous submission status could not be checked. Reopen this test to retry; you do not need to upload again just to check its status.' : '');
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : 'Could not load this test.');
@@ -142,7 +167,33 @@ export const MentorTestScreen = () => {
     return () => { alive = false; };
   }, [testId]);
 
-  const unlocked = Boolean(answerUrl) || Boolean(evaluated);
+  /** Best-effort re-sync with the server after an upload/marks submit.
+   *  Local state already reflects the action; a failed refresh never rolls it back. */
+  const refreshMeta = async () => {
+    try {
+      const m = await getPaperMeta(testId);
+      setMeta(m);
+      if (m.previousEvaluation) setEvaluated(m.previousEvaluation);
+      if (m.uploadedAnswerUrl) setUploadedUrl((current) => current || m.uploadedAnswerUrl || '');
+      if (m.selfMarksSubmitted && !m.previousEvaluation) {
+        setSelfSubmitted((current) => current || { marks: m.selfMarks, remarks: m.selfRemarks });
+      }
+    } catch {
+      /* keep the locally confirmed state */
+    }
+  };
+
+  // Upload status and marks permissions are separate gates:
+  //  - upload re-opens only on an explicit answerUploadAllowed (late reopen);
+  //  - marks open on explicit permission, or legacy unlock (uploaded/submitted/evaluated).
+  const answerUploaded = Boolean(uploadedUrl) || meta?.answerSheetUploaded === true;
+  const uploadOpen = answerUploaded ? meta?.answerUploadAllowed === true : meta?.answerUploadAllowed !== false;
+  const marksOpen =
+    meta?.marksSubmissionAllowed !== false &&
+    (meta?.marksSubmissionAllowed === true || answerUploaded || Boolean(selfSubmitted) || Boolean(evaluated));
+  // Answer key + marking scheme unlock (mentor docs) — the student's uploaded
+  // sheet is a different document and is never shown as the key.
+  const docsOpen = answerUploaded || Boolean(selfSubmitted) || Boolean(evaluated) || meta?.marksSubmissionAllowed === true;
   const isPaper = (meta?.kind || 'mcq-test') === 'paper-test';
   const isMcq = !isPaper && (meta?.questions.length ?? 0) > 0;
   const hasAnswerDoc = Boolean(meta?.answerSheetUrl || meta?.answerSheetText);
@@ -178,8 +229,13 @@ export const MentorTestScreen = () => {
   }, [zoomPercent, viewer]);
 
   const openAnswerDoc = () => {
-    if (meta?.answerSheetUrl) void openProtected(meta.answerSheetUrl, 'Answer Sheet');
-    else if (meta?.answerSheetText) setTextDoc({ label: 'Answer Sheet', text: meta.answerSheetText });
+    // Mentor's answer KEY (backend `answerSheetUrl`) — never the student's upload.
+    if (meta?.answerSheetUrl) void openProtected(meta.answerSheetUrl, 'Answer Key');
+    else if (meta?.answerSheetText) setTextDoc({ label: 'Answer Key', text: meta.answerSheetText });
+  };
+  const openUploadedSheet = () => {
+    // Student's own uploaded sheet (backend `uploadedAnswerUrl`).
+    if (uploadedUrl) void openProtected(uploadedUrl, 'Your Uploaded Answer Sheet');
   };
   const openMarkingDoc = () => {
     if (meta?.markingSchemeUrl) void openProtected(meta.markingSchemeUrl, 'Marking Scheme');
@@ -187,7 +243,7 @@ export const MentorTestScreen = () => {
   };
 
   const pickAndUpload = async (source: 'camera' | 'gallery' | 'file') => {
-    if (uploading || evaluated) return;
+    if (uploading) return;
     setPickerOpen(false);
     setUploadError('');
     try {
@@ -221,7 +277,10 @@ export const MentorTestScreen = () => {
       setUploading(true);
       const base64 = await LegacyFileSystem.readAsStringAsync(uri, { encoding: LegacyFileSystem.EncodingType.Base64 });
       const url = await uploadAnswerSheet({ base64, mimeType: mime, filename: name });
-      setAnswerUrl(url);
+      setUploadedUrl(url);
+      // Pull the authoritative upload status/permissions from the server so
+      // the form state (uploaded, late-reopen, filename) matches the backend.
+      void refreshMeta();
     } catch (e) {
       setUploadError(e instanceof Error ? `Upload failed: ${e.message}` : 'Upload failed. Try again.');
     } finally {
@@ -244,8 +303,13 @@ export const MentorTestScreen = () => {
     }
     setSubmitting(true);
     try {
-      const res = await submitSelfMarks({ testId, selfMarks: marks, remarks, answerUrl });
-      setEvaluated({ score: res.score ?? marks, total: res.total ?? max ?? undefined });
+      // answerUrl is optional — the backend can resolve the saved upload link.
+      await submitSelfMarks({ testId, selfMarks: marks, remarks, answerUrl: uploadedUrl || undefined });
+      // Self-marks are a SUBMITTED state (editable while allowed), not an
+      // instant "evaluated" — the mentor score arrives separately.
+      setSelfSubmitted({ marks, remarks });
+      setEditingSelf(false);
+      void refreshMeta();
     } catch (e) {
       setMarksError(e instanceof Error ? e.message : 'Submit failed. Try again.');
     } finally {
@@ -270,6 +334,47 @@ export const MentorTestScreen = () => {
       setSubmitting(false);
     }
   };
+
+  const togglePicker = () => {
+    if (Platform.OS === 'web') setUploadError('Uploads are available in the phone app (preview mode here).');
+    else setPickerOpen((o) => !o);
+  };
+
+  // Shared by the first upload and an explicit mentor-reopened re-upload.
+  const uploadControls = (
+    <>
+      {pickerOpen ? (
+        <View style={styles.pickerRow}>
+          <Pressable style={styles.pickBtn} onPress={() => void pickAndUpload('camera')}>
+            <Ionicons name="camera" size={20} color={colors.primary} />
+            <Text style={styles.pickLabel}>Camera</Text>
+          </Pressable>
+          <Pressable style={styles.pickBtn} onPress={() => void pickAndUpload('gallery')}>
+            <Ionicons name="images" size={20} color={colors.primary} />
+            <Text style={styles.pickLabel}>Gallery</Text>
+          </Pressable>
+          <Pressable style={styles.pickBtn} onPress={() => void pickAndUpload('file')}>
+            <Ionicons name="document" size={20} color={colors.primary} />
+            <Text style={styles.pickLabel}>PDF</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {uploading ? (
+        <View style={styles.progressRow}>
+          <ActivityIndicator color={colors.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.progressText}>
+              Uploading… {uploadSeconds}s{uploadSize ? ` (${uploadSize})` : ''}
+            </Text>
+            <Text style={styles.progressHint}>
+              Large PDFs can take 30–120s on mobile data — please keep this screen open. If it fails, the original file is kept and you can retry (Wi-Fi is best for multi-MB PDFs).
+            </Text>
+          </View>
+        </View>
+      ) : null}
+      {uploadError ? <Text style={styles.errorText}>{uploadError}</Text> : null}
+    </>
+  );
 
   const feedViewer = async () => {
     const wv = viewerRef.current;
@@ -317,7 +422,8 @@ export const MentorTestScreen = () => {
               <Text style={styles.evalScore}>{evaluated.score} / {evaluated.total ?? '?'}</Text>
               <Text style={styles.evalSub}>Your self-evaluation has been recorded and sent to your mentor.</Text>
               {meta?.paperUrl ? <PrimaryButton label="📄 Open Question Paper" icon="document-text-outline" variant="secondary" onPress={() => void openProtected(meta.paperUrl, 'Question Paper')} /> : null}
-              {hasAnswerDoc ? <PrimaryButton label="📝 Open Answer Sheet" icon="clipboard-outline" variant="secondary" onPress={openAnswerDoc} /> : null}
+              {answerUploaded && uploadedUrl ? <PrimaryButton label="👁 View Uploaded Sheet" icon="eye-outline" variant="secondary" onPress={openUploadedSheet} /> : null}
+              {hasAnswerDoc ? <PrimaryButton label="🔑 Open Answer Key" icon="key-outline" variant="secondary" onPress={openAnswerDoc} /> : null}
               {hasMarkingDoc ? <PrimaryButton label="📊 Marking Scheme" icon="list-outline" variant="secondary" onPress={openMarkingDoc} /> : null}
             </Card>
           ) : isMcq ? (
@@ -356,98 +462,140 @@ export const MentorTestScreen = () => {
                 {meta?.instructions ? <Text style={styles.instructions}>{meta.instructions}</Text> : null}
               </Card>
 
+              {/* Upload status/action — separate state from marks submission.
+                  Once uploaded, this card shows the stored sheet, never the
+                  primary upload form again (unless the mentor reopens it). */}
               <Card style={styles.card}>
-                {answerUrl ? (
-                  <View style={styles.okBox}>
-                    <Ionicons name="cloud-done" size={20} color={colors.teal} />
-                    <Text style={styles.okText}>Answer sheet uploaded</Text>
+                {answerUploaded ? (
+                  <View style={styles.uploadedStack}>
+                    <View style={styles.okBox}>
+                      <Ionicons name="cloud-done" size={20} color={colors.teal} />
+                      <View style={styles.uploadedCopy}>
+                        <Text style={styles.okText}>Answer sheet uploaded</Text>
+                        <Text style={styles.uploadedMeta}>
+                          {[
+                            meta?.uploadedAnswerFilename,
+                            meta?.answerUploadedAt
+                              ? new Date(meta.answerUploadedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+                              : null,
+                            meta?.submissionStatus ? `status: ${meta.submissionStatus}` : null,
+                          ].filter(Boolean).join(' · ')}
+                        </Text>
+                      </View>
+                    </View>
+                    {uploadedUrl ? (
+                      <PrimaryButton label="👁 View uploaded sheet" icon="eye-outline" variant="secondary" onPress={openUploadedSheet} />
+                    ) : (
+                      <Text style={styles.muted}>Your sheet is saved on the server. Reopen this test if its link does not appear yet.</Text>
+                    )}
+                    {uploadOpen ? (
+                      <>
+                        <Text style={styles.reopenNote}>Your mentor reopened uploads — you can replace your answer sheet.</Text>
+                        <PrimaryButton label="⬆️ Upload Again" icon="cloud-upload-outline" loading={uploading} onPress={togglePicker} />
+                        {uploadControls}
+                      </>
+                    ) : null}
                   </View>
-                ) : (
+                ) : uploadOpen ? (
                   <>
-                    <PrimaryButton
-                      label="⬆️ Upload Answer Sheet"
-                      icon="cloud-upload-outline"
-                      loading={uploading}
-                      onPress={() => (Platform.OS === 'web' ? setUploadError('Uploads are available in the phone app (preview mode here).') : setPickerOpen((o) => !o))}
-                    />
-                    {pickerOpen ? (
-                      <View style={styles.pickerRow}>
-                        <Pressable style={styles.pickBtn} onPress={() => void pickAndUpload('camera')}>
-                          <Ionicons name="camera" size={20} color={colors.primary} />
-                          <Text style={styles.pickLabel}>Camera</Text>
-                        </Pressable>
-                        <Pressable style={styles.pickBtn} onPress={() => void pickAndUpload('gallery')}>
-                          <Ionicons name="images" size={20} color={colors.primary} />
-                          <Text style={styles.pickLabel}>Gallery</Text>
-                        </Pressable>
-                        <Pressable style={styles.pickBtn} onPress={() => void pickAndUpload('file')}>
-                          <Ionicons name="document" size={20} color={colors.primary} />
-                          <Text style={styles.pickLabel}>PDF</Text>
-                        </Pressable>
-                      </View>
-                    ) : null}
-                    {uploading ? (
-                      <View style={styles.progressRow}>
-                        <ActivityIndicator color={colors.primary} />
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.progressText}>
-                            Uploading… {uploadSeconds}s{uploadSize ? ` (${uploadSize})` : ''}
-                          </Text>
-                          <Text style={styles.progressHint}>
-                            Large PDFs can take 30–120s on mobile data — please keep this screen open. If it fails, the original file is kept and you can retry (Wi-Fi is best for multi-MB PDFs).
-                          </Text>
-                        </View>
-                      </View>
-                    ) : null}
-                    {uploadError ? <Text style={styles.errorText}>{uploadError}</Text> : null}
+                    <PrimaryButton label="⬆️ Upload Answer Sheet" icon="cloud-upload-outline" loading={uploading} onPress={togglePicker} />
+                    {uploadControls}
                   </>
+                ) : (
+                  <View style={styles.lockedBox}>
+                    <Ionicons name="lock-closed" size={18} color={colors.muted} />
+                    <Text style={styles.muted}>Uploads are closed for this test. Ask your mentor if you need to upload or replace your answer sheet.</Text>
+                  </View>
                 )}
               </Card>
 
-              {unlocked ? (
-                <>
-                  <Card style={styles.card}>
-                    <View style={styles.duoRow}>
-                      <View style={styles.duoHalf}>
-                        <PrimaryButton label="📝 Answer Sheet" icon="clipboard-outline" onPress={openAnswerDoc} />
-                      </View>
-                      <View style={styles.duoHalf}>
-                        <PrimaryButton label="📊 Marking Scheme" icon="list-outline" variant="secondary" onPress={openMarkingDoc} />
-                      </View>
+              {/* Mentor's documents (answer KEY + marking scheme) — never the
+                  student's uploaded sheet, which lives in the card above. */}
+              {docsOpen ? (
+                <Card style={styles.card}>
+                  <View style={styles.duoRow}>
+                    <View style={styles.duoHalf}>
+                      <PrimaryButton label="🔑 Answer Key" icon="key-outline" onPress={openAnswerDoc} />
                     </View>
-                    {!hasAnswerDoc ? <Text style={styles.errorText}>Mentor has not provided an answer sheet.</Text> : null}
-                    {!hasMarkingDoc ? <Text style={styles.errorText}>Mentor has not provided a marking scheme.</Text> : null}
-                  </Card>
+                    <View style={styles.duoHalf}>
+                      <PrimaryButton label="📊 Marking Scheme" icon="list-outline" variant="secondary" onPress={openMarkingDoc} />
+                    </View>
+                  </View>
+                  {!hasAnswerDoc ? <Text style={styles.errorText}>Mentor has not provided an answer key.</Text> : null}
+                  {!hasMarkingDoc ? <Text style={styles.errorText}>Mentor has not provided a marking scheme.</Text> : null}
+                </Card>
+              ) : null}
 
-                  <Card style={styles.card}>
-                    <Text style={styles.label}>Marks obtained{meta?.maxMarks ? ` (out of ${meta.maxMarks})` : ''}</Text>
-                    <TextInput
-                      style={styles.input}
-                      keyboardType="number-pad"
-                      placeholder="e.g. 45"
-                      placeholderTextColor={colors.muted}
-                      value={marksInput}
-                      onChangeText={setMarksInput}
-                    />
-                    <Text style={styles.label}>What mistakes did you make? (self-analysis)</Text>
-                    <TextInput
-                      style={[styles.input, styles.textarea]}
-                      multiline
-                      numberOfLines={4}
-                      placeholder="e.g. Silly sign errors in Q3, missed units in Q5…"
-                      placeholderTextColor={colors.muted}
-                      value={remarks}
-                      onChangeText={setRemarks}
-                    />
-                    {marksError ? <Text style={styles.errorText}>{marksError}</Text> : null}
-                    <PrimaryButton label="Final Submit" icon="checkmark-circle-outline" loading={submitting} onPress={() => void submit()} />
-                  </Card>
-                </>
+              {/* Marks submission — its own gate (marksSubmissionAllowed), kept
+                  separate from the upload state and resumable/editable from
+                  selfMarksSubmitted/selfMarks. */}
+              {selfSubmitted && !editingSelf ? (
+                <Card style={styles.selfDoneCard}>
+                  <View style={styles.marksHead}>
+                    <Ionicons name="checkmark-circle" size={18} color={colors.teal} />
+                    <Text style={styles.marksTitle}>Self-Evaluation Submitted</Text>
+                    <Text style={styles.marksBadge}>Sent to mentor</Text>
+                  </View>
+                  <Text style={styles.selfDoneScore}>
+                    {selfSubmitted.marks ?? '—'}{meta?.maxMarks ? ` / ${meta.maxMarks}` : ''} marks
+                  </Text>
+                  {selfSubmitted.remarks ? <Text style={styles.selfDoneRemarks}>“{selfSubmitted.remarks}”</Text> : null}
+                  <Text style={styles.muted}>Your mentor can see the marks you gave yourself.</Text>
+                  {marksOpen ? (
+                    <PrimaryButton label="✏️ Edit Self-Evaluation" icon="create-outline" variant="secondary" onPress={() => {
+                      setEditingSelf(true);
+                      if (selfSubmitted.marks != null) setMarksInput(String(selfSubmitted.marks));
+                      setRemarks(selfSubmitted.remarks);
+                      setMarksError('');
+                    }} />
+                  ) : (
+                    <Text style={styles.muted}>Self-evaluation is closed for this test.</Text>
+                  )}
+                </Card>
+              ) : marksOpen ? (
+                <Card style={styles.card}>
+                  {selfSubmitted && editingSelf ? (
+                    <Text style={styles.editingNote}>Previously submitted — update the values below and resubmit.</Text>
+                  ) : null}
+                  <Text style={styles.label}>Marks obtained{meta?.maxMarks ? ` (out of ${meta.maxMarks})` : ''}</Text>
+                  <TextInput
+                    style={styles.input}
+                    keyboardType="number-pad"
+                    placeholder="e.g. 45"
+                    placeholderTextColor={colors.muted}
+                    value={marksInput}
+                    onChangeText={setMarksInput}
+                  />
+                  <Text style={styles.label}>What mistakes did you make? (self-analysis)</Text>
+                  <TextInput
+                    style={[styles.input, styles.textarea]}
+                    multiline
+                    numberOfLines={4}
+                    placeholder="e.g. Silly sign errors in Q3, missed units in Q5…"
+                    placeholderTextColor={colors.muted}
+                    value={remarks}
+                    onChangeText={setRemarks}
+                  />
+                  {marksError ? <Text style={styles.errorText}>{marksError}</Text> : null}
+                  <PrimaryButton
+                    label={selfSubmitted ? 'Update Self-Evaluation' : 'Final Submit'}
+                    icon="checkmark-circle-outline"
+                    loading={submitting}
+                    onPress={() => void submit()}
+                  />
+                  {selfSubmitted && editingSelf ? (
+                    <PrimaryButton label="Cancel" icon="close" variant="secondary" onPress={() => { setEditingSelf(false); setMarksError(''); }} />
+                  ) : null}
+                </Card>
               ) : (
                 <Card style={styles.card}>
                   <View style={styles.lockedBox}>
                     <Ionicons name="lock-closed" size={18} color={colors.muted} />
-                    <Text style={styles.muted}>After you upload the answer sheet, the answer key, marking scheme and marks submission open up.</Text>
+                    <Text style={styles.muted}>
+                      {answerUploaded || Boolean(selfSubmitted)
+                        ? 'Marks submission is closed for this test right now. Your mentor can reopen it later.'
+                        : 'After you upload the answer sheet, the answer key, marking scheme and marks submission open up.'}
+                    </Text>
                   </View>
                 </Card>
               )}
@@ -581,6 +729,17 @@ const styles = StyleSheet.create({
   pickLabel: { color: colors.inkSoft, fontSize: 10, fontWeight: '800' },
   okBox: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, backgroundColor: colors.tealSoft, borderRadius: radius.md, padding: spacing.md },
   okText: { color: colors.teal, fontSize: 11, fontWeight: '800', flex: 1 },
+  uploadedStack: { gap: spacing.sm },
+  uploadedCopy: { flex: 1 },
+  uploadedMeta: { color: colors.inkSoft, fontSize: 9.5, marginTop: 2, flexShrink: 1 },
+  reopenNote: { color: colors.amber, fontSize: 10.5, fontWeight: '700' },
+  editingNote: { color: colors.purple, fontSize: 10.5, fontWeight: '700', marginBottom: spacing.sm },
+  selfDoneCard: { padding: spacing.lg, marginBottom: spacing.md, gap: spacing.sm, backgroundColor: colors.tealSoft, borderColor: colors.teal, borderWidth: 1 },
+  marksHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  marksTitle: { flex: 1, fontSize: 13.5, fontWeight: '900', color: colors.ink },
+  marksBadge: { fontSize: 9, fontWeight: '900', color: colors.teal, backgroundColor: '#FFFFFF', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, overflow: 'hidden' },
+  selfDoneScore: { fontSize: 24, fontWeight: '900', color: colors.ink },
+  selfDoneRemarks: { fontSize: 11.5, color: colors.inkSoft, lineHeight: 16, fontStyle: 'italic' },
   lockedBox: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, backgroundColor: colors.canvas, borderRadius: radius.md, padding: spacing.md },
   progressRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.sm },
   progressText: { color: colors.inkSoft, fontSize: 10 },
